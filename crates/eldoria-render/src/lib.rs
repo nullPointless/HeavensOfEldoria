@@ -526,8 +526,7 @@ impl Renderer {
         });
 
         for (level, data) in mips.iter().enumerate() {
-            let w = (textures::TILE_SIZE >> level) as u32;
-            let h = w;
+            let (layout, extent) = tile_mip_copy(level as u32, layers);
             queue.write_texture(
                 wgpu::ImageCopyTexture {
                     texture: &texture,
@@ -536,16 +535,8 @@ impl Renderer {
                     aspect: wgpu::TextureAspect::All,
                 },
                 bytemuck::cast_slice(data),
-                wgpu::ImageDataLayout {
-                    offset: 0,
-                    bytes_per_row: Some(w * 4 * layers),
-                    rows_per_image: Some(h),
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: layers,
-                },
+                layout,
+                extent,
             );
         }
 
@@ -1211,6 +1202,29 @@ impl Renderer {
 /// The linear HDR format used for the offscreen scene target.
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+/// Upload layout for one mip level of the tile array: every mip level's data
+/// is the layer-major concatenation of all tiles, so a row spans exactly one
+/// layer (`bytes_per_row = w * 4`) and layers are separated by
+/// `bytes_per_row * rows_per_image`. Multiplying the pitch by the layer count
+/// here once made wgpu demand a `layers`-times larger source buffer — a
+/// validation error only reachable on real hardware, kept in check by the
+/// regression test below.
+fn tile_mip_copy(level: u32, layers: u32) -> (wgpu::ImageDataLayout, wgpu::Extent3d) {
+    let w = (textures::TILE_SIZE >> level) as u32;
+    (
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(w * 4),
+            rows_per_image: Some(w),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: w,
+            depth_or_array_layers: layers,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1252,5 +1266,54 @@ mod tests {
         use super::shadow::shadow_strength as s;
         assert!(s(0.8) > 0.6, "noon shadows: {}", s(0.8));
         assert_eq!(s(-0.3), 0.0, "no shadows from a sun below the horizon");
+    }
+
+    /// Regression test for the second first-run Metal crash: the tile-array
+    /// upload once multiplied the row pitch by the layer count, so wgpu
+    /// demanded 1,113,088 bytes from a 33,792-byte source buffer. Replicates
+    /// wgpu-core's `validate_linear_texture_data` size formula against the
+    /// exact layout `create_tile_array` passes (`Queue::write_texture` skips
+    /// the 256-byte row alignment, so only pitch/rows/data-size must hold) —
+    /// no GPU required, which is the only place this can be checked in CI.
+    #[test]
+    fn tile_array_upload_layout_satisfies_wgpu_validation() {
+        let tiles = textures::generate_all_tiles();
+        let mips = textures::generate_mips(&tiles);
+        let layers = tiles.len() as u64;
+        assert!(
+            layers > 1,
+            "array upload path only exists when several tiles share the texture"
+        );
+
+        for (level, data) in mips.iter().enumerate() {
+            let (layout, extent) = tile_mip_copy(level as u32, layers as u32);
+            let w = extent.width as u64;
+            let h = extent.height as u64;
+            let depth = extent.depth_or_array_layers as u64;
+
+            // Layout sanity from wgpu's own checks.
+            let bytes_per_row = layout.bytes_per_row.unwrap() as u64;
+            let rows_per_image = layout.rows_per_image.unwrap() as u64;
+            assert!(bytes_per_row >= w * 4, "mip {level}: pitch too small");
+            assert!(rows_per_image >= h, "mip {level}: rows per image too small");
+
+            // The mip data must be exactly the layer-major concatenation
+            // (`data` holds `[u8; 4]` elements, so 4 bytes each).
+            assert_eq!(
+                data.len() as u64 * 4,
+                layers * w * h * 4,
+                "mip {level} data must cover every layer"
+            );
+
+            // wgpu's required source size for this layout:
+            // bytes_per_image * (depth - 1) + bytes_per_row * (h - 1) + w * 4.
+            let required =
+                bytes_per_row * rows_per_image * (depth - 1) + bytes_per_row * (h - 1) + w * 4;
+            let available = data.len() as u64 * 4;
+            assert!(
+                required <= available,
+                "mip {level}: wgpu requires {required} source bytes but only {available} exist"
+            );
+        }
     }
 }
