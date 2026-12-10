@@ -4,7 +4,6 @@
 
 **An open-source voxel world, crafted in pure Rust.**
 
-[![CI](https://github.com/nullPointless/HeavensOfEldoria/actions/workflows/ci.yml/badge.svg)](https://github.com/nullPointless/HeavensOfEldoria/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 *A love letter to the blocky worlds we grew up in — built by the community, for the community, free from corporate ownership.*
@@ -99,7 +98,10 @@ Full design docs: [ARCHITECTURE.md](ARCHITECTURE.md)
 
 Issues and pull requests are very welcome! The project follows
 [conventional commits](https://www.conventionalcommits.org/), `rustfmt` and
-`clippy -D warnings` (enforced in CI). See [CONTRIBUTING.md](CONTRIBUTING.md).
+`clippy -D warnings`. The ready-made CI pipeline lives at
+[`docs/ci.workflow.example.yml`](docs/ci.workflow.example.yml) — copy it to
+`.github/workflows/ci.yml` to enable it on your fork (or grant the push
+token the `workflow` scope). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap
 

@@ -10,7 +10,8 @@ Thank you for wanting to help build an open voxel world!
 
 ## Ground rules
 
-- **Style**: `cargo fmt` before committing; CI enforces it.
+- **Style**: `cargo fmt` before committing; CI enforces it
+  (see `docs/ci.workflow.example.yml` for the pipeline).
 - **Lints**: `cargo clippy --workspace --all-targets -- -D warnings` must pass.
 - **Tests**: new logic in `core`, `worldgen`, `world`, `mesh` and the app's
   pure modules comes with unit tests. Lighting changes especially benefit
