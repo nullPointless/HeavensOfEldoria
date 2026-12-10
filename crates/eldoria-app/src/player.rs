@@ -1,11 +1,12 @@
 //! The player: movement, physics and look orientation.
 
 use eldoria_core::aabb::{sweep_voxels, Aabb};
-use eldoria_core::BlockPos;
+use eldoria_core::{BlockId, BlockPos};
 use eldoria_world::World;
 use glam::Vec3;
 
 use crate::app::GameMode;
+use crate::swim::{self, SwimInputs};
 
 /// Player body constants (Minecraft-flavored).
 pub const WIDTH: f32 = 0.6;
@@ -19,10 +20,10 @@ pub const SNEAK_SPEED: f32 = 1.31;
 pub const JUMP_VELOCITY: f32 = 8.95;
 pub const GRAVITY: f32 = 32.0;
 pub const TERMINAL_VELOCITY: f32 = 78.4;
-/// Swimming dynamics.
-pub const WATER_GRAVITY: f32 = 14.0;
-pub const WATER_TERMINAL: f32 = 3.5;
-pub const SWIM_UP_VELOCITY: f32 = 4.5;
+/// Body fraction submerged before swimming physics engage.
+pub const SWIM_MIN_SUBMERSION: f32 = 0.55;
+/// Visual height of a water surface within its cell (matches the mesher).
+const WATER_CELL_SURFACE: f32 = 14.0 / 16.0;
 /// Where feet below this means falling out of the world.
 pub const RESPAWN_Y: f32 = -32.0;
 
@@ -48,7 +49,12 @@ pub struct Player {
     pub pitch: f32,
     pub flying: bool,
     pub on_ground: bool,
+    /// Any water overlapping the body (splash feel, HUD, FX).
     pub in_liquid: bool,
+    /// Fraction of the body height under water (0..1).
+    pub submersion: f32,
+    /// World-space y of the local water surface (NEG_INFINITY when dry).
+    pub water_top: f32,
 }
 
 impl Player {
@@ -61,11 +67,24 @@ impl Player {
             flying: false,
             on_ground: false,
             in_liquid: false,
+            submersion: 0.0,
+            water_top: f32::NEG_INFINITY,
         }
     }
 
     pub fn eye(&self) -> Vec3 {
         self.pos + Vec3::new(0.0, EYE_HEIGHT, 0.0)
+    }
+
+    /// True when the eye is below the local water surface (smooth, unlike
+    /// sampling the eye's block, so the underwater view fades in naturally).
+    pub fn eye_underwater(&self) -> bool {
+        self.pos.y + EYE_HEIGHT < self.water_top
+    }
+
+    /// Deep enough for swimming physics.
+    pub fn swimming(&self) -> bool {
+        !self.flying && self.submersion >= SWIM_MIN_SUBMERSION
     }
 
     pub fn body(&self) -> Aabb {
@@ -108,6 +127,13 @@ impl Player {
             wish = wish.normalize();
         }
 
+        // --- Water sampling --------------------------------------------------
+        let body = self.body();
+        self.water_top = water_surface(world, &body);
+        self.submersion = ((self.water_top - self.pos.y) / HEIGHT).clamp(0.0, 1.0);
+        self.in_liquid = self.submersion > 0.0;
+        let swimming = self.swimming();
+
         if self.flying {
             let speed = if intent.sprint {
                 FLY_SPRINT_SPEED
@@ -123,7 +149,24 @@ impl Player {
                 0.0
             };
             self.vel = vel;
+        } else if swimming {
+            swim::update_velocity(
+                &mut self.vel,
+                &SwimInputs {
+                    wish,
+                    swim_up: intent.jump,
+                    dive: intent.descend || intent.sneak,
+                    sprint: intent.sprint,
+                },
+                dt,
+            );
+            // Cresting the surface while swimming up: rise gently so the
+            // head bobs at the surface instead of launching out of it.
+            if intent.jump && self.pos.y + EYE_HEIGHT > self.water_top + 0.15 {
+                self.vel.y = self.vel.y.min(1.1);
+            }
         } else {
+            // Wading through shallow water slows the stride.
             let speed = if intent.sneak {
                 SNEAK_SPEED
             } else if intent.sprint {
@@ -131,56 +174,56 @@ impl Player {
             } else {
                 WALK_SPEED
             };
+            let speed = speed * (1.0 - 0.45 * self.submersion);
             self.vel.x = wish.x * speed;
             self.vel.z = wish.z * speed;
 
-            if self.in_liquid {
-                // Swimming.
-                self.vel.y -= WATER_GRAVITY * dt;
-                self.vel.y = self.vel.y.max(-WATER_TERMINAL);
-                if intent.jump {
-                    self.vel.y = SWIM_UP_VELOCITY;
-                }
-                // Horizontal drag in water.
-                self.vel.x *= 0.7;
-                self.vel.z *= 0.7;
-            } else {
-                self.vel.y -= GRAVITY * dt;
-                self.vel.y = self.vel.y.max(-TERMINAL_VELOCITY);
-                if intent.jump && self.on_ground {
-                    self.vel.y = JUMP_VELOCITY;
-                    self.on_ground = false;
-                }
+            self.vel.y -= GRAVITY * dt;
+            self.vel.y = self.vel.y.max(-TERMINAL_VELOCITY);
+            if intent.jump && self.on_ground {
+                self.vel.y = JUMP_VELOCITY;
+                self.on_ground = false;
             }
         }
 
         let _ = mode;
         // Integrate with collision.
         let body = self.body();
+        let want = self.vel * dt;
         let outcome = sweep_voxels(
             |p: BlockPos| world.collidable(p),
             |p: BlockPos| world.block(p) == eldoria_core::BlockId::WATER,
             &body,
-            self.vel * dt,
+            want,
         );
         self.pos += outcome.movement;
+
+        // Clamber out of water: swimming against a wall with jump held
+        // gives an upward impulse, Minecraft-style.
+        if swimming && intent.jump {
+            let blocked_x = want.x.abs() > 1e-6 && (outcome.movement.x - want.x).abs() > 1e-6;
+            let blocked_z = want.z.abs() > 1e-6 && (outcome.movement.z - want.z).abs() > 1e-6;
+            if blocked_x || blocked_z {
+                self.vel.y = self.vel.y.max(swim::LEDGE_BOOST);
+            }
+        }
+
         self.on_ground =
             outcome.landed || (self.vel.y <= 0.0 && self.on_ground && !self.flying);
         if outcome.landed && !self.flying {
             self.vel.y = 0.0;
         }
         // Wall contact kills horizontal velocity for snappy control.
-        if (outcome.movement.x - self.vel.x * dt).abs() > 1e-6 {
+        if (outcome.movement.x - want.x).abs() > 1e-6 {
             self.vel.x = 0.0;
         }
-        if (outcome.movement.z - self.vel.z * dt).abs() > 1e-6 {
+        if (outcome.movement.z - want.z).abs() > 1e-6 {
             self.vel.z = 0.0;
         }
         // Head bump.
-        if outcome.movement.y < self.vel.y * dt - 1e-6 {
+        if outcome.movement.y < want.y - 1e-6 {
             self.vel.y = 0.0;
         }
-        self.in_liquid = outcome.in_liquid;
 
         // Standing on ground when gravity settles us onto a surface.
         if self.vel.y < 0.0 && outcome.landed {
@@ -193,6 +236,32 @@ impl Player {
             self.vel = Vec3::ZERO;
         }
     }
+}
+
+/// Highest water surface across the body's columns (NEG_INFINITY when dry).
+/// The topmost water cell of a column exposes its visual surface height
+/// (14/16 up the cell); cells below add nothing new.
+fn water_surface(world: &World, body: &Aabb) -> f32 {
+    let mut top = f32::NEG_INFINITY;
+    let y0 = body.min.y.floor() as i32;
+    let y1 = body.max.y.ceil() as i32;
+    let probe = |x: f32, z: f32| -> f32 {
+        let bx = x.floor() as i32;
+        let bz = z.floor() as i32;
+        // Top-down: the first water cell is the surface cell.
+        for y in (y0..=y1).rev() {
+            if world.block(BlockPos::new(bx, y, bz)) == BlockId::WATER {
+                return y as f32 + WATER_CELL_SURFACE;
+            }
+        }
+        f32::NEG_INFINITY
+    };
+    for (fx, fz) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+        let x = body.min.x + (body.max.x - body.min.x) * fx;
+        let z = body.min.z + (body.max.z - body.min.z) * fz;
+        top = top.max(probe(x, z));
+    }
+    top
 }
 
 #[cfg(test)]
@@ -256,5 +325,81 @@ mod tests {
         assert!((f.x - 0.0).abs() < 1e-5 && f.z < -0.999);
         let r = p.right();
         assert!((r.x - 1.0).abs() < 1e-5 && r.z.abs() < 1e-5);
+    }
+
+    /// A stone floor with a `depth`-deep pool of water above it.
+    fn pool_world(ground: i32, depth: i32) -> World {
+        use eldoria_core::{BlockId, Chunk, ChunkPos};
+        let mut w = World::new();
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let mut c = Chunk::new(ChunkPos::new(cx, cz));
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        for y in 0..=ground {
+                            c.set(lx, y, lz, BlockId::STONE);
+                        }
+                        for y in (ground + 1)..=(ground + depth) {
+                            c.set(lx, y, lz, BlockId::WATER);
+                        }
+                    }
+                }
+                w.insert_chunk(c);
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn swimmer_rises_while_holding_jump() {
+        let world = pool_world(40, 3);
+        let mut p = Player::new(Vec3::new(0.5, 41.0, 0.5));
+        let start = p.pos.y;
+        for _ in 0..240 {
+            p.step(
+                1.0 / 60.0,
+                Intent {
+                    jump: true,
+                    ..Default::default()
+                },
+                GameMode::Survival,
+                &world,
+            );
+        }
+        assert!(p.pos.y > start + 0.5, "swam up: {} -> {}", start, p.pos.y);
+        assert!(p.swimming(), "still in water");
+    }
+
+    #[test]
+    fn swimmer_sinks_slowly_when_idle() {
+        let world = pool_world(40, 3);
+        let mut p = Player::new(Vec3::new(0.5, 42.5, 0.5));
+        let start = p.pos.y;
+        for _ in 0..120 {
+            p.step(1.0 / 60.0, Intent::default(), GameMode::Survival, &world);
+        }
+        // Two seconds: gentle sink, no fast fall.
+        assert!(
+            start - 1.6 < p.pos.y,
+            "sank too fast: {} -> {}",
+            start,
+            p.pos.y
+        );
+        assert!(p.pos.y < start + 0.1, "did not sink at all");
+    }
+
+    #[test]
+    fn eye_underwater_tracks_water_surface() {
+        let world = pool_world(40, 3);
+        let mut p = Player::new(Vec3::new(0.5, 41.0, 0.5));
+        p.step(1.0 / 60.0, Intent::default(), GameMode::Survival, &world);
+        assert!(p.eye_underwater(), "eye starts submerged");
+        assert!(p.submersion > 0.9);
+
+        let dry = flat_world(40);
+        let mut p2 = Player::new(Vec3::new(0.5, 41.0, 0.5));
+        p2.step(1.0 / 60.0, Intent::default(), GameMode::Survival, &dry);
+        assert!(!p2.eye_underwater());
+        assert_eq!(p2.submersion, 0.0);
     }
 }

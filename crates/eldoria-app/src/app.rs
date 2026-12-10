@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use eldoria_core::{BlockId, ChunkPos, Inventory, ItemStack};
+use eldoria_core::{ChunkPos, Inventory, ItemStack};
 use eldoria_world::World;
 use eldoria_worldgen::OverworldGenerator;
 use glam::Vec3;
@@ -14,6 +14,7 @@ use winit::event_loop::ControlFlow;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window};
 
+use crate::bobbing::ViewBob;
 use crate::camera::Camera;
 use crate::chunk_manager::ChunkManager;
 use crate::config::Config;
@@ -68,6 +69,12 @@ pub struct Eldoria {
     pub mode: GameMode,
     pub screen: Screen,
     mining: Option<interaction::Mining>,
+    /// View-bobbing state (walk sway + landing spring).
+    pub bob: ViewBob,
+    /// Sprint engaged this tick (forward + sprint key).
+    sprint_active: bool,
+    /// Smoothed 0..1 blend toward sprint FOV.
+    fov_blend: f32,
     /// Wall-clock seconds since launch (shader time).
     pub time_seconds: f32,
     last_frame: Instant,
@@ -110,6 +117,9 @@ impl Eldoria {
             mode: GameMode::Creative,
             screen: Screen::Loading,
             mining: None,
+            bob: ViewBob::default(),
+            sprint_active: false,
+            fov_blend: 0.0,
             time_seconds: 0.0,
             last_frame: Instant::now(),
             sim_accum: 0.0,
@@ -191,7 +201,30 @@ impl Eldoria {
                 descend: self.input.key_down(KeyCode::ShiftLeft),
             }
         };
+
+        // Sprint requires actually moving forward (Minecraft-style).
+        self.sprint_active = intent.sprint && intent.forward > 0.1 && !intent.sneak;
+
+        // Landing detection happens across the physics step.
+        let was_on_ground = self.player.on_ground;
+        let fall_speed = if was_on_ground {
+            0.0
+        } else {
+            (-self.player.vel.y).max(0.0)
+        };
         self.player.step(dt, intent, self.mode, &self.world);
+        let landing = if !was_on_ground && self.player.on_ground && fall_speed > 0.5 {
+            Some(fall_speed)
+        } else {
+            None
+        };
+
+        // View bobbing: track the actual stride, not the input.
+        let ground_speed = (self.player.vel.x * self.player.vel.x
+            + self.player.vel.z * self.player.vel.z)
+            .sqrt();
+        self.bob
+            .update(dt, ground_speed, self.player.on_ground, landing);
 
         // Mining.
         if self.input.mouse_down(MouseButton::Left) && !self.ui.any_open() {
@@ -409,18 +442,20 @@ impl Eldoria {
         // Camera + globals.
         let size = window.inner_size();
         let aspect = size.width as f32 / size.height.max(1) as f32;
+        // Sprint FOV kick: eased zoom-out that reads as acceleration.
+        let sprint_target =
+            (self.sprint_active && self.screen == Screen::Playing) as i32 as f32;
+        self.fov_blend += (sprint_target - self.fov_blend) * (1.0 - (-12.0 * dt).exp());
+        let fov_kick = 1.0 + 0.085 * self.fov_blend * self.fov_blend;
+        let bob_state = self.bob.state(self.player.right(), glam::Vec3::Y);
         let camera = Camera::from_player(
             &self.player,
             aspect,
-            self.config.fov,
+            self.config.fov * fov_kick,
             self.chunk_mgr.render_distance(),
+            &bob_state,
         );
-        let eye_block = self.world.block(eldoria_core::BlockPos::new(
-            camera.eye.x.floor() as i32,
-            camera.eye.y.floor() as i32,
-            camera.eye.z.floor() as i32,
-        ));
-        let underwater = eye_block == BlockId::WATER;
+        let underwater = self.player.eye_underwater();
         let sky = self.daynight.state();
         let globals = camera.globals(&sky, self.time_seconds, underwater, sky.star_visibility);
 

@@ -2,8 +2,9 @@
 
 use eldoria_render::frustum::perspective_wgpu;
 use eldoria_render::globals::Globals;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
+use crate::bobbing::BobState;
 use crate::daynight::SkyState;
 use crate::player::Player;
 
@@ -13,6 +14,8 @@ pub struct Camera {
     pub eye: Vec3,
     pub forward: Vec3,
     pub right: Vec3,
+    /// Camera up after view-bob roll (the sky shader tilts with it).
+    pub up: Vec3,
     pub view_proj: Mat4,
     pub near: f32,
     pub far: f32,
@@ -21,16 +24,37 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn from_player(player: &Player, aspect: f32, fov_y: f32, render_distance: i32) -> Self {
-        let eye = player.eye();
+    /// Assemble the camera from the player state and the current bobbing.
+    ///
+    /// The bob offsets the eye and rolls the camera around its forward axis;
+    /// the rolled basis is also exported so the sky shader tilts with it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_player(
+        player: &Player,
+        aspect: f32,
+        fov_y: f32,
+        render_distance: i32,
+        bob: &BobState,
+    ) -> Self {
+        let eye = player.eye() + bob.eye_offset;
         let forward = player.forward();
-        let view = Mat4::look_at_rh(eye, eye + forward, Vec3::Y);
+
+        // Orthonormal basis around the (possibly pitched) view direction.
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward).normalize();
+
+        // Roll the camera around its forward axis.
+        let roll = Quat::from_axis_angle(forward, bob.roll);
+        let up_rolled = roll * up;
+
+        let view = Mat4::look_at_rh(eye, eye + forward, up_rolled);
         let far = (render_distance as f32 * 16.0 * 1.5).clamp(200.0, 900.0);
         let proj = perspective_wgpu(fov_y.to_radians(), aspect, 0.1, far);
         Self {
             eye,
             forward,
-            right: player.right(),
+            right,
+            up: up_rolled,
             view_proj: proj * view,
             near: 0.1,
             far,
@@ -55,7 +79,7 @@ impl Camera {
         } else {
             sky.fog
         };
-        let up = self.forward.cross(self.right).normalize() * -1.0;
+        let up = self.up;
 
         Globals {
             view_proj: self.view_proj.to_cols_array_2d(),
