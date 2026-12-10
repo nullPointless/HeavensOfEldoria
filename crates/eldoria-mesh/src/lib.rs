@@ -464,7 +464,7 @@ mod tests {
             .filter(|v| v.pos[0] > 7.0 && v.pos[0] < 9.0 && v.pos[0] > 7.9)
             .map(|v| ((v.light >> 24) & 0xFF) as u8)
             .collect();
-        assert!(cross_wind.iter().any(|w| *w == 0), "rooted bottom");
+        assert!(cross_wind.contains(&0), "rooted bottom");
         assert!(cross_wind.iter().any(|w| *w > 200), "swaying top");
 
         // Leaves: all vertices share a partial sway weight.
