@@ -651,7 +651,6 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "eldoria-core",
- "log",
 ]
 
 [[package]]
@@ -662,11 +661,13 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "eldoria-core",
+ "eldoria-mesh",
  "glam",
  "log",
  "naga",
  "thiserror 1.0.69",
  "wgpu",
+ "winit",
 ]
 
 [[package]]

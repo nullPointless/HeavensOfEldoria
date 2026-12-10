@@ -193,9 +193,7 @@ impl BlockDef {
     /// Item produced when broken with the given tool (if any). A tool
     /// requirement with `min_tier == 0` only affects speed, not drops.
     pub fn drop_for(&self, tool: Option<&ToolDef>) -> Option<ItemId> {
-        let Some(drop) = self.drop else {
-            return None;
-        };
+        let drop = self.drop?;
         match &self.tool {
             None | Some(ToolUse { min_tier: 0, .. }) => Some(drop),
             Some(req) => {
@@ -346,7 +344,13 @@ impl BlockRegistry {
     fn build() -> Self {
         let mut defs = build_defs();
         finalize_drops(&mut defs);
-        debug_assert_eq!(defs.len(), defs.iter().map(|d| d.id.0 as usize).max().map_or(0, |m| m + 1));
+        debug_assert_eq!(
+            defs.len(),
+            defs.iter()
+                .map(|d| d.id.0 as usize)
+                .max()
+                .map_or(0, |m| m + 1)
+        );
         let by_name = defs
             .iter()
             .map(|d| (d.name, d.id))
@@ -368,6 +372,10 @@ impl BlockRegistry {
 
     pub fn len(&self) -> usize {
         self.defs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.defs.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &BlockDef> {
@@ -392,99 +400,140 @@ fn build_defs() -> Vec<BlockDef> {
     };
 
     use Tile::*;
-    push(BlockBuilder::new(BlockId::AIR, "air")
-        .render(RenderType::Cross)
-        .no_collide()
-        .transparent()
-        .replaceable()
-        .hardness(0.0));
-    push(BlockBuilder::new(BlockId::STONE, "stone")
-        .hardness(1.5)
-        .tool(ToolKind::Pickaxe, 1)
-        .tile(Stone));
-    push(BlockBuilder::new(BlockId::GRASS_BLOCK, "grass_block")
-        .hardness(0.6)
-        .tool(ToolKind::Shovel, 0)
-        .tile_tbs(GrassTop, Dirt, GrassSide)
-        .icon(GrassSide));
-    push(BlockBuilder::new(BlockId::DIRT, "dirt")
-        .hardness(0.5)
-        .tool(ToolKind::Shovel, 0)
-        .tile(Dirt));
-    push(BlockBuilder::new(BlockId::SAND, "sand")
-        .hardness(0.5)
-        .tool(ToolKind::Shovel, 0)
-        .tile(Sand));
-    push(BlockBuilder::new(BlockId::COBBLESTONE, "cobblestone")
-        .hardness(2.0)
-        .tool(ToolKind::Pickaxe, 1)
-        .tile(Cobblestone));
-    push(BlockBuilder::new(BlockId::BEDROCK, "bedrock")
-        .hardness(-1.0)
-        .tile(Bedrock));
-    push(BlockBuilder::new(BlockId::WATER, "water")
-        .render(RenderType::Liquid)
-        .no_collide()
-        .transparent()
-        .cull_same()
-        .opacity(2)
-        .hardness(-1.0)
-        .replaceable()
-        .tile(Water));
-    push(BlockBuilder::new(BlockId::OAK_LOG, "oak_log")
-        .hardness(2.0)
-        .tool(ToolKind::Axe, 0)
-        .tile_tbs(OakLogTop, OakLogTop, OakLogSide));
-    push(BlockBuilder::new(BlockId::OAK_LEAVES, "oak_leaves")
-        .render(RenderType::Cutout)
-        .transparent()
-        .cull_same()
-        .opacity(1)
-        .hardness(0.2)
-        .tile(OakLeaves));
-    push(BlockBuilder::new(BlockId::OAK_PLANKS, "oak_planks")
-        .hardness(2.0)
-        .tool(ToolKind::Axe, 0)
-        .tile(OakPlanks));
-    push(BlockBuilder::new(BlockId::CRAFTING_TABLE, "crafting_table")
-        .hardness(2.5)
-        .tool(ToolKind::Axe, 0)
-        .interact(Interaction::OpenCraftingGrid)
-        .tile_tbewns(CraftingTableTop, OakPlanks, CraftingTableSide, CraftingTableSide));
-    push(BlockBuilder::new(BlockId::COAL_ORE, "coal_ore")
-        .hardness(3.0)
-        .tool(ToolKind::Pickaxe, 1)
-        .tile(CoalOre));
-    push(BlockBuilder::new(BlockId::IRON_ORE, "iron_ore")
-        .hardness(3.0)
-        .tool(ToolKind::Pickaxe, 2)
-        .tile(IronOre));
-    push(BlockBuilder::new(BlockId::TORCH, "torch")
-        .render(RenderType::Cross)
-        .no_collide()
-        .transparent()
-        .light(14)
-        .hardness(0.0)
-        .tile(Torch));
-    push(BlockBuilder::new(BlockId::TALL_GRASS, "tall_grass")
-        .render(RenderType::Cross)
-        .no_collide()
-        .transparent()
-        .replaceable()
-        .hardness(0.0)
-        .tile(TallGrass));
-    push(BlockBuilder::new(BlockId::POPPY, "poppy")
-        .render(RenderType::Cross)
-        .no_collide()
-        .transparent()
-        .hardness(0.0)
-        .tile(Poppy));
-    push(BlockBuilder::new(BlockId::DANDELION, "dandelion")
-        .render(RenderType::Cross)
-        .no_collide()
-        .transparent()
-        .hardness(0.0)
-        .tile(Dandelion));
+    push(
+        BlockBuilder::new(BlockId::AIR, "air")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .replaceable()
+            .hardness(0.0),
+    );
+    push(
+        BlockBuilder::new(BlockId::STONE, "stone")
+            .hardness(1.5)
+            .tool(ToolKind::Pickaxe, 1)
+            .tile(Stone),
+    );
+    push(
+        BlockBuilder::new(BlockId::GRASS_BLOCK, "grass_block")
+            .hardness(0.6)
+            .tool(ToolKind::Shovel, 0)
+            .tile_tbs(GrassTop, Dirt, GrassSide)
+            .icon(GrassSide),
+    );
+    push(
+        BlockBuilder::new(BlockId::DIRT, "dirt")
+            .hardness(0.5)
+            .tool(ToolKind::Shovel, 0)
+            .tile(Dirt),
+    );
+    push(
+        BlockBuilder::new(BlockId::SAND, "sand")
+            .hardness(0.5)
+            .tool(ToolKind::Shovel, 0)
+            .tile(Sand),
+    );
+    push(
+        BlockBuilder::new(BlockId::COBBLESTONE, "cobblestone")
+            .hardness(2.0)
+            .tool(ToolKind::Pickaxe, 1)
+            .tile(Cobblestone),
+    );
+    push(
+        BlockBuilder::new(BlockId::BEDROCK, "bedrock")
+            .hardness(-1.0)
+            .tile(Bedrock),
+    );
+    push(
+        BlockBuilder::new(BlockId::WATER, "water")
+            .render(RenderType::Liquid)
+            .no_collide()
+            .transparent()
+            .cull_same()
+            .opacity(2)
+            .hardness(-1.0)
+            .replaceable()
+            .tile(Water),
+    );
+    push(
+        BlockBuilder::new(BlockId::OAK_LOG, "oak_log")
+            .hardness(2.0)
+            .tool(ToolKind::Axe, 0)
+            .tile_tbs(OakLogTop, OakLogTop, OakLogSide),
+    );
+    push(
+        BlockBuilder::new(BlockId::OAK_LEAVES, "oak_leaves")
+            .render(RenderType::Cutout)
+            .transparent()
+            .cull_same()
+            .opacity(1)
+            .hardness(0.2)
+            .tile(OakLeaves),
+    );
+    push(
+        BlockBuilder::new(BlockId::OAK_PLANKS, "oak_planks")
+            .hardness(2.0)
+            .tool(ToolKind::Axe, 0)
+            .tile(OakPlanks),
+    );
+    push(
+        BlockBuilder::new(BlockId::CRAFTING_TABLE, "crafting_table")
+            .hardness(2.5)
+            .tool(ToolKind::Axe, 0)
+            .interact(Interaction::OpenCraftingGrid)
+            .tile_tbewns(
+                CraftingTableTop,
+                OakPlanks,
+                CraftingTableSide,
+                CraftingTableSide,
+            ),
+    );
+    push(
+        BlockBuilder::new(BlockId::COAL_ORE, "coal_ore")
+            .hardness(3.0)
+            .tool(ToolKind::Pickaxe, 1)
+            .tile(CoalOre),
+    );
+    push(
+        BlockBuilder::new(BlockId::IRON_ORE, "iron_ore")
+            .hardness(3.0)
+            .tool(ToolKind::Pickaxe, 2)
+            .tile(IronOre),
+    );
+    push(
+        BlockBuilder::new(BlockId::TORCH, "torch")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .light(14)
+            .hardness(0.0)
+            .tile(Torch),
+    );
+    push(
+        BlockBuilder::new(BlockId::TALL_GRASS, "tall_grass")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .replaceable()
+            .hardness(0.0)
+            .tile(TallGrass),
+    );
+    push(
+        BlockBuilder::new(BlockId::POPPY, "poppy")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .hardness(0.0)
+            .tile(Poppy),
+    );
+    push(
+        BlockBuilder::new(BlockId::DANDELION, "dandelion")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .hardness(0.0)
+            .tile(Dandelion),
+    );
     defs
 }
 
@@ -562,7 +611,10 @@ mod tests {
 
         // Dirt drops with bare hands (tier-0 shovel requirement).
         let dirt = r.get(BlockId::DIRT);
-        assert_eq!(dirt.drop_for(None), Some(ItemId::from_block_unchecked(BlockId::DIRT)));
+        assert_eq!(
+            dirt.drop_for(None),
+            Some(ItemId::from_block_unchecked(BlockId::DIRT))
+        );
     }
 
     #[test]

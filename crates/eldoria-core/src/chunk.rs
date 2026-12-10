@@ -6,7 +6,10 @@
 //! write. Light uses the same trick, defaulting to "sky = 15, block = 0".
 
 use crate::blocks::{blocks, BlockId};
-use crate::coords::{section_index, ChunkPos, CHUNK_W, MAX_LIGHT, SECTION_COUNT, SECTION_H, SECTION_VOLUME, WORLD_H};
+use crate::coords::{
+    section_index, ChunkPos, CHUNK_W, MAX_LIGHT, SECTION_COUNT, SECTION_H, SECTION_VOLUME,
+    WORLD_H,
+};
 
 /// Section block storage: uniform fast-path or dense array.
 #[derive(Debug, Clone)]
@@ -202,7 +205,11 @@ impl Chunk {
         if !(0..WORLD_H).contains(&y) {
             return BlockId::AIR;
         }
-        self.sections[y as usize / SECTION_H as usize].get(section_index(lx, (y as usize) % SECTION_H as usize, lz))
+        self.sections[y as usize / SECTION_H as usize].get(section_index(
+            lx,
+            (y as usize) % SECTION_H as usize,
+            lz,
+        ))
     }
 
     /// Set a block by local coordinates. Returns true if it changed.
@@ -211,7 +218,8 @@ impl Chunk {
         if !(0..WORLD_H).contains(&y) {
             return false;
         }
-        self.sections[y as usize / SECTION_H as usize].set(section_index(lx, (y as usize) % SECTION_H as usize, lz), id)
+        self.sections[y as usize / SECTION_H as usize]
+            .set(section_index(lx, (y as usize) % SECTION_H as usize, lz), id)
     }
 
     #[inline]
@@ -222,7 +230,11 @@ impl Chunk {
         if y < 0 {
             return 0;
         }
-        self.sections[y as usize / SECTION_H as usize].sky_light(section_index(lx, (y as usize) % SECTION_H as usize, lz))
+        self.sections[y as usize / SECTION_H as usize].sky_light(section_index(
+            lx,
+            (y as usize) % SECTION_H as usize,
+            lz,
+        ))
     }
 
     #[inline]
@@ -230,7 +242,11 @@ impl Chunk {
         if !(0..WORLD_H).contains(&y) {
             return 0;
         }
-        self.sections[y as usize / SECTION_H as usize].block_light(section_index(lx, (y as usize) % SECTION_H as usize, lz))
+        self.sections[y as usize / SECTION_H as usize].block_light(section_index(
+            lx,
+            (y as usize) % SECTION_H as usize,
+            lz,
+        ))
     }
 
     #[inline]
@@ -238,7 +254,8 @@ impl Chunk {
         if !(0..WORLD_H).contains(&y) {
             return;
         }
-        self.sections[y as usize / SECTION_H as usize].set_sky_light(section_index(lx, (y as usize) % SECTION_H as usize, lz), v);
+        self.sections[y as usize / SECTION_H as usize]
+            .set_sky_light(section_index(lx, (y as usize) % SECTION_H as usize, lz), v);
     }
 
     #[inline]
@@ -246,7 +263,8 @@ impl Chunk {
         if !(0..WORLD_H).contains(&y) {
             return;
         }
-        self.sections[y as usize / SECTION_H as usize].set_block_light(section_index(lx, (y as usize) % SECTION_H as usize, lz), v);
+        self.sections[y as usize / SECTION_H as usize]
+            .set_block_light(section_index(lx, (y as usize) % SECTION_H as usize, lz), v);
     }
 
     /// Mark a section for remesh.
@@ -267,7 +285,7 @@ impl Chunk {
     /// World-space block lookup helper (chunk-relative coordinates may
     /// address out-of-range positions, which resolve to air).
     pub fn get_block_relative(&self, x: i32, y: i32, z: i32) -> BlockId {
-        if x < 0 || x >= CHUNK_W || z < 0 || z >= CHUNK_W {
+        if !(0..CHUNK_W).contains(&x) || !(0..CHUNK_W).contains(&z) {
             return BlockId::AIR;
         }
         self.get(x as usize, y, z as usize)
@@ -275,7 +293,7 @@ impl Chunk {
 
     /// Light lookup at an arbitrary block position relative to this chunk.
     pub fn light_relative(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
-        if x < 0 || x >= CHUNK_W || z < 0 || z >= CHUNK_W {
+        if !(0..CHUNK_W).contains(&x) || !(0..CHUNK_W).contains(&z) {
             return (MAX_LIGHT, 0);
         }
         (
@@ -298,7 +316,9 @@ impl Chunk {
 
     /// Whether the whole chunk contains only air (fast check).
     pub fn is_empty(&self) -> bool {
-        self.sections.iter().all(|s| s.as_uniform() == Some(BlockId::AIR))
+        self.sections
+            .iter()
+            .all(|s| s.as_uniform() == Some(BlockId::AIR))
     }
 
     /// Recompute the heightmap from block data (used after generation).

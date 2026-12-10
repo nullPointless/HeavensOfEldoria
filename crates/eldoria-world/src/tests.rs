@@ -57,7 +57,10 @@ fn sky_light_bends_under_overhangs() {
     // neighbors, decreasing inward.
     let under = w.light(p(0, 39, 0)).0;
     assert!(under < MAX_LIGHT, "no direct sky under platform");
-    assert!(under > 8, "light should bend under a 5-wide overhang: {under}");
+    assert!(
+        under > 8,
+        "light should bend under a 5-wide overhang: {under}"
+    );
     // Far below the platform it is still open from the sides.
     assert!(w.light(p(0, 25, 0)).0 > 8);
 }
@@ -123,7 +126,11 @@ fn chunk_insert_imports_light_from_neighbors() {
 
     // Now load the missing +x chunk: light must flow into it on insert.
     w.insert_chunk(flat_chunk(ChunkPos::new(1, 0), 20));
-    assert_eq!(w.light(p(16, 30, 1)).1, 13, "imported across the new border");
+    assert_eq!(
+        w.light(p(16, 30, 1)).1,
+        13,
+        "imported across the new border"
+    );
     assert!(w.light(p(20, 30, 1)).1 > 0);
 }
 
@@ -189,13 +196,18 @@ fn incremental_edits_converge_to_fresh_light() {
                 if la != lb {
                     mismatches += 1;
                     if mismatches <= 5 {
-                        eprintln!("mismatch at {x},{y},{z}: incremental {la:?} vs fresh {lb:?}");
+                        eprintln!(
+                            "mismatch at {x},{y},{z}: incremental {la:?} vs fresh {lb:?}"
+                        );
                     }
                 }
             }
         }
     }
-    assert_eq!(mismatches, 0, "{mismatches} cells diverged from a fresh relight");
+    assert_eq!(
+        mismatches, 0,
+        "{mismatches} cells diverged from a fresh relight"
+    );
 }
 
 #[test]
@@ -229,7 +241,11 @@ fn edits_mark_sections_dirty() {
     let mut w = flat_world(20);
     let cp = p(8, 40, 8).chunk();
     w.set_block(p(8, 40, 8), BlockId::TORCH);
-    assert_ne!(w.chunk(cp).unwrap().dirty_sections(), 0, "torch section dirty");
+    assert_ne!(
+        w.chunk(cp).unwrap().dirty_sections(),
+        0,
+        "torch section dirty"
+    );
     // Light wrote into neighboring cells -> their sections dirty too.
     let before = w.chunk(cp).unwrap().dirty_sections();
     w.set_block(p(8, 40, 8), BlockId::AIR);

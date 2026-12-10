@@ -110,19 +110,24 @@ impl RecipeBook {
             // Shovels: X / S / S
             Recipe::shaped(
                 ItemStack::new(ItemId::WOODEN_SHOVEL, 1),
-                &[&[Some(planks)], &[Some(ItemId::STICK)], &[Some(ItemId::STICK)]],
+                &[
+                    &[Some(planks)],
+                    &[Some(ItemId::STICK)],
+                    &[Some(ItemId::STICK)],
+                ],
             ),
             Recipe::shaped(
                 ItemStack::new(ItemId::STONE_SHOVEL, 1),
-                &[&[Some(cobble)], &[Some(ItemId::STICK)], &[Some(ItemId::STICK)]],
+                &[
+                    &[Some(cobble)],
+                    &[Some(ItemId::STICK)],
+                    &[Some(ItemId::STICK)],
+                ],
             ),
             // 2x2 planks -> crafting table.
             Recipe::shaped(
                 ItemStack::new(table, 1),
-                &[
-                    &[Some(planks), Some(planks)],
-                    &[Some(planks), Some(planks)],
-                ],
+                &[&[Some(planks), Some(planks)], &[Some(planks), Some(planks)]],
             ),
             // Coal over stick -> torches.
             Recipe::shaped(
@@ -147,12 +152,19 @@ impl RecipeBook {
 
     /// Find the recipe matching the contents of a `w x h` grid of slots
     /// (row-major). Empty grids match nothing.
-    pub fn find(&self, grid: &[Option<ItemId>], width: usize, height: usize) -> Option<&Recipe> {
+    pub fn find(
+        &self,
+        grid: &[Option<ItemId>],
+        width: usize,
+        height: usize,
+    ) -> Option<&Recipe> {
         if grid.is_empty() || grid.iter().all(|c| c.is_none()) {
             return None;
         }
         assert_eq!(grid.len(), width * height, "grid size mismatch");
-        self.recipes.iter().find(|r| matches(r, grid, width, height))
+        self.recipes
+            .iter()
+            .find(|r| matches(r, grid, width, height))
     }
 }
 
@@ -178,7 +190,9 @@ fn matches(recipe: &Recipe, grid: &[Option<ItemId>], width: usize, height: usize
             for oy in 0..=(height - rh) {
                 for ox in 0..=(width - rw) {
                     if shaped_at(cells, *rw, *rh, grid, width, ox, oy, /*mirror:*/ false)
-                        || shaped_at(cells, *rw, *rh, grid, width, ox, oy, /*mirror:*/ true)
+                        || shaped_at(
+                            cells, *rw, *rh, grid, width, ox, oy, /*mirror:*/ true,
+                        )
                     {
                         return true;
                     }
@@ -189,6 +203,7 @@ fn matches(recipe: &Recipe, grid: &[Option<ItemId>], width: usize, height: usize
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shaped_at(
     cells: &[Option<ItemId>],
     rw: usize,
@@ -219,7 +234,11 @@ pub fn recipes() -> &'static RecipeBook {
 }
 
 /// Convenience wrapper around [`RecipeBook::find`].
-pub fn find_recipe(grid: &[Option<ItemId>], width: usize, height: usize) -> Option<&'static Recipe> {
+pub fn find_recipe(
+    grid: &[Option<ItemId>],
+    width: usize,
+    height: usize,
+) -> Option<&'static Recipe> {
     recipes().find(grid, width, height)
 }
 
@@ -260,7 +279,9 @@ mod tests {
 
         // Same pattern translated right by one column in a 2x2 grid.
         let grid = [None, Some(planks), None, Some(planks)];
-        let r = recipes().find(&grid, 2, 2).expect("translated sticks pattern");
+        let r = recipes()
+            .find(&grid, 2, 2)
+            .expect("translated sticks pattern");
         assert_eq!(r.output.item, ItemId::STICK);
     }
 
@@ -272,18 +293,32 @@ mod tests {
 
         // Mirrored wooden axe: XX / SX / S.
         let grid = vec![
-            Some(planks), Some(planks), None,
-            Some(stick), Some(planks), None,
-            Some(stick), None, None,
+            Some(planks),
+            Some(planks),
+            None,
+            Some(stick),
+            Some(planks),
+            None,
+            Some(stick),
+            None,
+            None,
         ];
-        let r = recipes().find(&grid, 3, 3).expect("mirrored axe should match");
+        let r = recipes()
+            .find(&grid, 3, 3)
+            .expect("mirrored axe should match");
         assert_eq!(r.output.item, ItemId::WOODEN_AXE);
 
         // Stone axe, mirrored and placed one column right.
         let grid = vec![
-            None, Some(cobble), Some(cobble),
-            None, Some(stick), Some(cobble),
-            None, Some(stick), None,
+            None,
+            Some(cobble),
+            Some(cobble),
+            None,
+            Some(stick),
+            Some(cobble),
+            None,
+            Some(stick),
+            None,
         ];
         let r = recipes().find(&grid, 3, 3).expect("stone axe should match");
         assert_eq!(r.output.item, ItemId::STONE_AXE);
@@ -297,7 +332,9 @@ mod tests {
         assert!(recipes().find(&grid, 2, 2).is_none());
         // Vertical pair must.
         let grid = [Some(planks), None, Some(planks), None];
-        let r = recipes().find(&grid, 2, 2).expect("vertical planks -> sticks");
+        let r = recipes()
+            .find(&grid, 2, 2)
+            .expect("vertical planks -> sticks");
         assert_eq!(r.output.item, ItemId::STICK);
         assert_eq!(r.output.count, 4);
     }
@@ -305,7 +342,17 @@ mod tests {
     #[test]
     fn torch_recipe() {
         let torch = item(BlockId::TORCH);
-        let grid = vec![Some(ItemId::COAL), None, None, Some(ItemId::STICK), None, None, None, None, None];
+        let grid = vec![
+            Some(ItemId::COAL),
+            None,
+            None,
+            Some(ItemId::STICK),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
         let r = recipes().find(&grid, 3, 3).expect("coal over stick");
         assert_eq!(r.output.item, torch);
         assert_eq!(r.output.count, 4);

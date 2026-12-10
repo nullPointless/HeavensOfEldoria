@@ -111,7 +111,10 @@ impl World {
             return false;
         }
 
-        let (old_sky, old_block_light) = (chunk.sky_light(lx, pos.y, lz), chunk.block_light(lx, pos.y, lz));
+        let (old_sky, old_block_light) = (
+            chunk.sky_light(lx, pos.y, lz),
+            chunk.block_light(lx, pos.y, lz),
+        );
         chunk.set(lx, pos.y, lz, id);
 
         // Heightmap maintenance.
@@ -145,6 +148,11 @@ impl World {
         }
     }
 
+    /// Mutable access to a chunk (streaming and meshing bookkeeping).
+    pub fn chunk_mut(&mut self, pos: ChunkPos) -> Option<&mut Chunk> {
+        self.chunks.get_mut(&pos)
+    }
+
     /// Mark every mesh section whose 1-block neighborhood contains `pos`.
     fn mark_dirty_at(&mut self, pos: BlockPos) {
         let sec = (pos.y / 16) as usize;
@@ -158,12 +166,12 @@ impl World {
         };
         let base = pos.chunk();
         let x_neighbors = [
-            (lx == 0).then(|| Face::West),
-            (lx == 15).then(|| Face::East),
+            (lx == 0).then_some(Face::West),
+            (lx == 15).then_some(Face::East),
         ];
         let z_neighbors = [
-            (lz == 0).then(|| Face::North),
-            (lz == 15).then(|| Face::South),
+            (lz == 0).then_some(Face::North),
+            (lz == 15).then_some(Face::South),
         ];
 
         let mut chunks_to_mark = vec![base];

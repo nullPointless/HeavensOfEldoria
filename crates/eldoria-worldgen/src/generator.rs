@@ -66,7 +66,8 @@ impl OverworldGenerator {
             return None;
         }
         let h = MIN_TRUNK
-            + (hash01(self.seed ^ S_TREE_HEIGHT, x, z) * (MAX_TRUNK - MIN_TRUNK + 1) as f32) as u8;
+            + (hash01(self.seed ^ S_TREE_HEIGHT, x, z) * (MAX_TRUNK - MIN_TRUNK + 1) as f32)
+                as u8;
         Some(TreeSpec { trunk: h, ground })
     }
 
@@ -89,14 +90,18 @@ impl OverworldGenerator {
                 } else {
                     biome.top_block(ground, hash01(self.seed, wx, wz))
                 };
-                let filler = if beach { BlockId::SAND } else { biome.filler_block() };
+                let filler = if beach {
+                    BlockId::SAND
+                } else {
+                    biome.filler_block()
+                };
 
                 for y in 0..=ground {
-                    let block = if y == 0 {
-                        BlockId::BEDROCK
-                    } else if y <= 2
-                        && hash01(self.seed ^ S_BEDROCK, wx * 7 + y, wz) < (0.75 - 0.35 * y as f32)
-                    {
+                    let fading_bedrock = y > 0
+                        && y <= 2
+                        && hash01(self.seed ^ S_BEDROCK, wx * 7 + y, wz)
+                            < (0.75 - 0.35 * y as f32);
+                    let block = if y == 0 || fading_bedrock {
                         BlockId::BEDROCK
                     } else if y == ground {
                         top
@@ -118,9 +123,7 @@ impl OverworldGenerator {
                 if ground > SEA_LEVEL + 2 {
                     for y in 4..(ground - 3).max(4) {
                         if chunk.get(lx, y, lz) == BlockId::STONE
-                            && self
-                                .terrain
-                                .is_cave(wx as f32, y as f32, wz as f32)
+                            && self.terrain.is_cave(wx as f32, y as f32, wz as f32)
                         {
                             chunk.set(lx, y, lz, BlockId::AIR);
                         }
@@ -182,7 +185,10 @@ impl OverworldGenerator {
             let (lx, lz) = (wx - base_x, wz - base_z);
             if (0..16).contains(&lx) && (0..16).contains(&lz) {
                 let cur = chunk.get(lx as usize, y, lz as usize);
-                if cur == BlockId::AIR || cur == BlockId::OAK_LEAVES || cur == BlockId::TALL_GRASS {
+                if cur == BlockId::AIR
+                    || cur == BlockId::OAK_LEAVES
+                    || cur == BlockId::TALL_GRASS
+                {
                     chunk.set(lx as usize, y, lz as usize, BlockId::OAK_LOG);
                 }
             }
@@ -215,12 +221,33 @@ impl OverworldGenerator {
 
     /// Scatter ore blobs with a chunk-seeded RNG, replacing only stone.
     fn place_ores(&self, chunk: &mut Chunk, pos: ChunkPos) {
-        let mut rng = Rng::new(self.seed ^ S_ORE ^ pos.x as u64 ^ (pos.z as u64).rotate_left(24));
+        let mut rng =
+            Rng::new(self.seed ^ S_ORE ^ pos.x as u64 ^ (pos.z as u64).rotate_left(24));
 
         // Coal: common, shallow-to-mid.
-        self.ore_blobs(chunk, &mut rng, S_ORE_COAL, BlockId::COAL_ORE, 18, 6, 92, 4, 9);
+        self.ore_blobs(
+            chunk,
+            &mut rng,
+            S_ORE_COAL,
+            BlockId::COAL_ORE,
+            18,
+            6,
+            92,
+            4,
+            9,
+        );
         // Iron: less common, lower.
-        self.ore_blobs(chunk, &mut rng, S_ORE_IRON, BlockId::IRON_ORE, 11, 6, 60, 3, 6);
+        self.ore_blobs(
+            chunk,
+            &mut rng,
+            S_ORE_IRON,
+            BlockId::IRON_ORE,
+            11,
+            6,
+            60,
+            3,
+            6,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -422,7 +449,10 @@ mod tests {
         for x in -64..64 {
             for z in -64..64 {
                 if let Some(t) = gen.tree_at(x, z) {
-                    if x.rem_euclid(16) >= 13 && x.rem_euclid(16) <= 14 && t.ground > SEA_LEVEL + 2 {
+                    if x.rem_euclid(16) >= 13
+                        && x.rem_euclid(16) <= 14
+                        && t.ground > SEA_LEVEL + 2
+                    {
                         found = Some((x, z));
                         break;
                     }
@@ -436,9 +466,10 @@ mod tests {
         let a = gen.generate(ChunkPos::new(tx.div_euclid(16), tz.div_euclid(16)));
         let b = gen.generate(ChunkPos::new(tx.div_euclid(16) + 1, tz.div_euclid(16)));
         // The leaf cells east of the trunk inside chunk B must exist.
-        let top = gen.tree_at(tx, tz).unwrap().ground + gen.tree_at(tx, tz).unwrap().trunk as i32;
-        let lx = tx.rem_euclid(16) as i32;
-        let lz = tz.rem_euclid(16) as i32;
+        let top =
+            gen.tree_at(tx, tz).unwrap().ground + gen.tree_at(tx, tz).unwrap().trunk as i32;
+        let lx = tx.rem_euclid(16);
+        let lz = tz.rem_euclid(16);
         if lx < 14 {
             // A leaf one block east of the canopy center, if inside chunk B.
             let bx = (tx + 1).rem_euclid(16) as usize;
@@ -449,7 +480,14 @@ mod tests {
                 "unexpected {got:?}"
             );
             // Chunk A must have written the trunk.
-            assert_eq!(a.get(lx as usize, gen.tree_at(tx, tz).unwrap().ground + 1, lz as usize), BlockId::OAK_LOG);
+            assert_eq!(
+                a.get(
+                    lx as usize,
+                    gen.tree_at(tx, tz).unwrap().ground + 1,
+                    lz as usize
+                ),
+                BlockId::OAK_LOG
+            );
         }
     }
 
@@ -463,7 +501,10 @@ mod tests {
                 for s in 0..8 {
                     for i in 0..4096 {
                         let b = c.section(s).get(i);
-                        if b == BlockId::TALL_GRASS || b == BlockId::POPPY || b == BlockId::DANDELION {
+                        if b == BlockId::TALL_GRASS
+                            || b == BlockId::POPPY
+                            || b == BlockId::DANDELION
+                        {
                             decor += 1;
                         }
                     }

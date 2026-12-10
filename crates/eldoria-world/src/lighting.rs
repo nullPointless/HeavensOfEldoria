@@ -339,7 +339,13 @@ impl World {
 
     /// Attenuation toward a neighbor cell during propagation. Returns None
     /// when the neighbor is unloaded (light stops at the streaming edge).
-    fn attenuate_opt(&self, from: BlockPos, to: BlockPos, level: u8, channel: Channel) -> Option<u8> {
+    fn attenuate_opt(
+        &self,
+        from: BlockPos,
+        to: BlockPos,
+        level: u8,
+        channel: Channel,
+    ) -> Option<u8> {
         if to.y >= WORLD_H || to.y < 0 {
             return Some(0);
         }

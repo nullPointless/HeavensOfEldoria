@@ -27,8 +27,8 @@ pub use blocks::{
 };
 pub use chunk::{Chunk, Section};
 pub use coords::{
-    BlockPos, ChunkPos, Face, CHUNK_W, MAX_LIGHT, SECTION_COUNT, SECTION_H, SECTION_VOLUME,
-    WORLD_H,
+    block_hash, BlockPos, ChunkPos, Face, CHUNK_W, MAX_LIGHT, SECTION_COUNT, SECTION_H,
+    SECTION_VOLUME, WORLD_H,
 };
 pub use crafting::{find_recipe, recipes, Recipe, RecipeKind};
 pub use error::CoreError;

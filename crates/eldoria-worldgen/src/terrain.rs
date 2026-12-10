@@ -3,8 +3,8 @@
 
 use crate::noise::{fbm2, ridged2};
 
-use super::biome::Plains;
 use super::biome::Biome;
+use super::biome::Plains;
 
 /// Water level; columns below it flood.
 pub const SEA_LEVEL: i32 = 50;
@@ -59,7 +59,11 @@ impl Terrain {
 
         // Mountains: ridged noise gated by a low-frequency mask, suppressed
         // in highly eroded (flat) regions.
-        let mask = smoothstep(0.08, 0.42, fbm2(self.seed ^ S_MOUNTAIN, wx / 380.0, wz / 380.0, 3));
+        let mask = smoothstep(
+            0.08,
+            0.42,
+            fbm2(self.seed ^ S_MOUNTAIN, wx / 380.0, wz / 380.0, 3),
+        );
         let ridge = ridged2(self.seed ^ S_RIDGE, wx / 235.0, wz / 235.0, 4);
         let erosion01 = erosion * 0.5 + 0.5;
 

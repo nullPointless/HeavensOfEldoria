@@ -11,4 +11,3 @@ authors.workspace = true
 [dependencies]
 eldoria-core = { workspace = true }
 bytemuck = { workspace = true }
-log = { workspace = true }

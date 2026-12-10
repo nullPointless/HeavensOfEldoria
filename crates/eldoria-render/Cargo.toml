@@ -10,8 +10,10 @@ authors.workspace = true
 
 [dependencies]
 eldoria-core = { workspace = true }
+eldoria-mesh = { workspace = true }
 wgpu = { workspace = true }
 naga = { workspace = true }
+winit = { workspace = true }
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
 glam = { workspace = true }

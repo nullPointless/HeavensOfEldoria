@@ -13,7 +13,8 @@ pub const SECTION_COUNT: usize = 8;
 /// Total world height in blocks.
 pub const WORLD_H: i32 = (SECTION_COUNT as i32) * SECTION_H;
 /// Number of blocks in one section (16³).
-pub const SECTION_VOLUME: usize = (CHUNK_W as usize) * (SECTION_H as usize) * (CHUNK_W as usize);
+pub const SECTION_VOLUME: usize =
+    (CHUNK_W as usize) * (SECTION_H as usize) * (CHUNK_W as usize);
 /// Maximum light level (Minecraft-style 0..=15).
 pub const MAX_LIGHT: u8 = 15;
 
@@ -139,6 +140,18 @@ impl Face {
             Face::North => Face::South,
         }
     }
+}
+
+/// Deterministic per-position hash in [0, 1) used for decorative variation
+/// (vegetation jitter, block tinting). No seed: purely ornamental.
+pub fn block_hash(x: i32, z: i32) -> f32 {
+    let mut h = (x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (z as u32 as u64).rotate_left(32);
+    h = h.wrapping_add(0x632B_E599_3D0F_9AC5);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    (h >> 40) as f32 / (1u64 << 24) as f32
 }
 
 #[cfg(test)]

@@ -49,6 +49,11 @@ impl ItemId {
             None
         }
     }
+
+    /// Pure-item id by registry index (used by the creative palette).
+    pub fn from_index(index: u16) -> Option<ItemId> {
+        (index <= Self::STONE_SHOVEL.0).then_some(ItemId(index))
+    }
 }
 
 /// A tool's behavioral profile.
@@ -160,12 +165,27 @@ impl ItemRegistry {
             ItemDef::new("stick", "Stick", Tile::Stick),
             ItemDef::new("coal", "Coal", Tile::CoalIcon),
             ItemDef::new("raw_iron", "Raw Iron", Tile::RawIronIcon),
-            ItemDef::tool("wooden_pickaxe", "Wooden Pickaxe", Tile::WoodenPickaxe, pick),
-            ItemDef::tool("stone_pickaxe", "Stone Pickaxe", Tile::StonePickaxe, stone_pick),
+            ItemDef::tool(
+                "wooden_pickaxe",
+                "Wooden Pickaxe",
+                Tile::WoodenPickaxe,
+                pick,
+            ),
+            ItemDef::tool(
+                "stone_pickaxe",
+                "Stone Pickaxe",
+                Tile::StonePickaxe,
+                stone_pick,
+            ),
             ItemDef::tool("wooden_axe", "Wooden Axe", Tile::WoodenAxe, axe),
             ItemDef::tool("stone_axe", "Stone Axe", Tile::StoneAxe, stone_axe),
             ItemDef::tool("wooden_shovel", "Wooden Shovel", Tile::WoodenShovel, shovel),
-            ItemDef::tool("stone_shovel", "Stone Shovel", Tile::StoneShovel, stone_shovel),
+            ItemDef::tool(
+                "stone_shovel",
+                "Stone Shovel",
+                Tile::StoneShovel,
+                stone_shovel,
+            ),
         ];
 
         let block_items = (0..blocks().len() as u16)
@@ -336,7 +356,10 @@ mod tests {
 
     #[test]
     fn block_item_roundtrip() {
-        assert_eq!(ItemId::from_block(BlockId::STONE).unwrap().to_block(), Some(BlockId::STONE));
+        assert_eq!(
+            ItemId::from_block(BlockId::STONE).unwrap().to_block(),
+            Some(BlockId::STONE)
+        );
         assert_eq!(ItemId::from_block(BlockId::AIR), None);
         assert_eq!(ItemId::from_block(BlockId::WATER), None);
         assert_eq!(ItemId::STICK.to_block(), None);
@@ -355,7 +378,10 @@ mod tests {
         }
         for block in [BlockId::STONE, BlockId::TORCH, BlockId::POPPY] {
             if let Some(item) = ItemId::from_block(block) {
-                assert!(r.def(item).is_some(), "missing def for block item {block:?}");
+                assert!(
+                    r.def(item).is_some(),
+                    "missing def for block item {block:?}"
+                );
             }
         }
     }

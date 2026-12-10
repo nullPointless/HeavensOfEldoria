@@ -23,7 +23,10 @@ pub fn raycast_voxels(
     max_dist: f32,
     is_target: impl Fn(BlockPos) -> bool,
 ) -> Option<VoxelRayHit> {
-    debug_assert!((dir.length() - 1.0).abs() < 1e-4, "ray direction must be normalized");
+    debug_assert!(
+        (dir.length() - 1.0).abs() < 1e-4,
+        "ray direction must be normalized"
+    );
 
     let start = BlockPos::new(
         origin.x.floor() as i32,
@@ -48,16 +51,24 @@ pub fn raycast_voxels(
 
     // Guard zero components: t_delta becomes infinite, axis never chosen.
     let inv = Vec3::new(
-        if dir.x.abs() < f32::EPSILON { f32::INFINITY } else { 1.0 / dir.x.abs() },
-        if dir.y.abs() < f32::EPSILON { f32::INFINITY } else { 1.0 / dir.y.abs() },
-        if dir.z.abs() < f32::EPSILON { f32::INFINITY } else { 1.0 / dir.z.abs() },
+        if dir.x.abs() < f32::EPSILON {
+            f32::INFINITY
+        } else {
+            1.0 / dir.x.abs()
+        },
+        if dir.y.abs() < f32::EPSILON {
+            f32::INFINITY
+        } else {
+            1.0 / dir.y.abs()
+        },
+        if dir.z.abs() < f32::EPSILON {
+            f32::INFINITY
+        } else {
+            1.0 / dir.z.abs()
+        },
     );
 
-    let frac = origin - Vec3::new(
-        origin.x.floor(),
-        origin.y.floor(),
-        origin.z.floor(),
-    );
+    let frac = origin - Vec3::new(origin.x.floor(), origin.y.floor(), origin.z.floor());
     let next_boundary = |f: f32, s: i32| {
         if s > 0 {
             1.0 - f
@@ -117,13 +128,25 @@ pub fn raycast_voxels(
 
         let face = match axis {
             0 => {
-                if step.x > 0 { Face::West } else { Face::East }
+                if step.x > 0 {
+                    Face::West
+                } else {
+                    Face::East
+                }
             }
             1 => {
-                if step.y > 0 { Face::Down } else { Face::Up }
+                if step.y > 0 {
+                    Face::Down
+                } else {
+                    Face::Up
+                }
             }
             _ => {
-                if step.z > 0 { Face::North } else { Face::South }
+                if step.z > 0 {
+                    Face::North
+                } else {
+                    Face::South
+                }
             }
         };
 
@@ -143,7 +166,10 @@ mod tests {
     use std::collections::HashSet;
 
     fn solid_at(list: &[(i32, i32, i32)]) -> impl Fn(BlockPos) -> bool + '_ {
-        let set: HashSet<BlockPos> = list.iter().map(|&(x, y, z)| BlockPos::new(x, y, z)).collect();
+        let set: HashSet<BlockPos> = list
+            .iter()
+            .map(|&(x, y, z)| BlockPos::new(x, y, z))
+            .collect();
         move |p| set.contains(&p)
     }
 

@@ -12,6 +12,10 @@ authors.workspace = true
 name = "eldoria"
 path = "src/main.rs"
 
+[lib]
+name = "eldoria"
+path = "src/lib.rs"
+
 [dependencies]
 eldoria-core = { workspace = true }
 eldoria-worldgen = { workspace = true }

@@ -25,7 +25,10 @@ pub fn hash01(seed: u64, x: i32, y: i32) -> f32 {
 /// Hash three integers and a seed into [0, 1).
 #[inline]
 pub fn hash01_3(seed: u64, x: i32, y: i32, z: i32) -> f32 {
-    let h = mix(seed ^ mix(x as u64) ^ mix(y as u64).rotate_left(17) ^ (z as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let h = mix(seed
+        ^ mix(x as u64)
+        ^ mix(y as u64).rotate_left(17)
+        ^ (z as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     (h >> 40) as f32 / (1u64 << 24) as f32
 }
 
@@ -202,8 +205,12 @@ mod tests {
 
     #[test]
     fn different_seeds_differ() {
-        let a: Vec<_> = (0..64).map(|i| value2(1, i as f32 * 0.3, i as f32 * 0.7)).collect();
-        let b: Vec<_> = (0..64).map(|i| value2(2, i as f32 * 0.3, i as f32 * 0.7)).collect();
+        let a: Vec<_> = (0..64)
+            .map(|i| value2(1, i as f32 * 0.3, i as f32 * 0.7))
+            .collect();
+        let b: Vec<_> = (0..64)
+            .map(|i| value2(2, i as f32 * 0.3, i as f32 * 0.7))
+            .collect();
         assert_ne!(a, b);
     }
 

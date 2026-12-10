@@ -111,12 +111,7 @@ impl Axis {
 }
 
 /// Clamp a single-axis movement against solid cells in the swept region.
-fn sweep_axis(
-    is_solid: &impl Fn(BlockPos) -> bool,
-    cur: &Aabb,
-    delta: f32,
-    axis: Axis,
-) -> f32 {
+fn sweep_axis(is_solid: &impl Fn(BlockPos) -> bool, cur: &Aabb, delta: f32, axis: Axis) -> f32 {
     if delta == 0.0 {
         return 0.0;
     }
@@ -213,8 +208,10 @@ mod tests {
     use std::collections::HashSet;
 
     fn world(solids: &[(i32, i32, i32)]) -> impl Fn(BlockPos) -> bool + '_ {
-        let set: HashSet<BlockPos> =
-            solids.iter().map(|&(x, y, z)| BlockPos::new(x, y, z)).collect();
+        let set: HashSet<BlockPos> = solids
+            .iter()
+            .map(|&(x, y, z)| BlockPos::new(x, y, z))
+            .collect();
         move |p| set.contains(&p)
     }
 
@@ -223,7 +220,12 @@ mod tests {
     #[test]
     fn free_fall_lands_on_ground() {
         let player = Aabb::centered_xz(0.0, 10.0, 0.0, 0.6, 1.8);
-        let outcome = sweep_voxels(world(&[(0, 5, 0)]), NEVER, &player, Vec3::new(0.0, -10.0, 0.0));
+        let outcome = sweep_voxels(
+            world(&[(0, 5, 0)]),
+            NEVER,
+            &player,
+            Vec3::new(0.0, -10.0, 0.0),
+        );
         assert!(outcome.landed);
         // Feet start at y=10, ground top is y=6: move down ~4 units.
         assert!(
@@ -238,17 +240,31 @@ mod tests {
     fn fast_fall_does_not_tunnel() {
         // A single floor block with a huge downward velocity.
         let player = Aabb::centered_xz(0.0, 100.0, 0.0, 0.6, 1.8);
-        let outcome = sweep_voxels(world(&[(0, 50, 0)]), NEVER, &player, Vec3::new(0.0, -500.0, 0.0));
+        let outcome = sweep_voxels(
+            world(&[(0, 50, 0)]),
+            NEVER,
+            &player,
+            Vec3::new(0.0, -500.0, 0.0),
+        );
         assert!(outcome.landed);
         // Feet at 100, floor top at 51.
-        assert!((outcome.movement.y + 49.0).abs() < 1e-3, "{}", outcome.movement.y);
+        assert!(
+            (outcome.movement.y + 49.0).abs() < 1e-3,
+            "{}",
+            outcome.movement.y
+        );
     }
 
     #[test]
     fn wall_blocks_x_movement() {
         let player = Aabb::centered_xz(0.0, 0.0, 0.0, 0.6, 1.8);
         // Wall at x=1.
-        let outcome = sweep_voxels(world(&[(1, 0, 0)]), NEVER, &player, Vec3::new(5.0, 0.0, 0.0));
+        let outcome = sweep_voxels(
+            world(&[(1, 0, 0)]),
+            NEVER,
+            &player,
+            Vec3::new(5.0, 0.0, 0.0),
+        );
         // Player half-width 0.3 -> stops with face at x=1, movement ~0.7.
         assert!(
             (outcome.movement.x - 0.7).abs() < 1e-3,
@@ -283,7 +299,9 @@ mod tests {
     fn head_bump_climbs_nothing() {
         let player = Aabb::centered_xz(0.0, 0.0, 0.0, 0.6, 1.8);
         // Ceiling at y=2 (cells above the player).
-        let solids: Vec<_> = (-1..=0).flat_map(|x| (-1..=0).map(move |z| (x, 2, z))).collect();
+        let solids: Vec<_> = (-1..=0)
+            .flat_map(|x| (-1..=0).map(move |z| (x, 2, z)))
+            .collect();
         let outcome = sweep_voxels(world(&solids), NEVER, &player, Vec3::new(0.0, 4.0, 0.0));
         assert!(!outcome.landed);
         assert!(outcome.movement.y < 0.25, "{}", outcome.movement.y);

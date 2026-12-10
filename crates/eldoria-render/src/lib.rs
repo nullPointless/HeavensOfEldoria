@@ -1,1 +1,779 @@
-//! Placeholder
+//! `eldoria-render` — the wgpu renderer.
+//!
+//! Owns the surface, pipelines, shader modules, texture array and uploaded
+//! section geometry. One [`Renderer`] lives for the window's lifetime.
+//!
+//! Frame structure: **sky** (fullscreen analytic gradient, clears depth) →
+//! **opaque terrain** → **alpha-tested cutout** → **translucent water**
+//! (back-to-front per section) → **egui** overlay.
+
+// `deny` (not `forbid`) is kept for future platform-specific needs; the
+// crate itself contains no unsafe code.
+#![forbid(unsafe_code)]
+
+pub mod frustum;
+pub mod globals;
+pub mod gpu_sections;
+pub mod shader_manager;
+pub mod textures;
+
+use std::sync::Arc;
+
+use eldoria_mesh::{SectionMesh, TerrainVertex};
+use glam::Vec3;
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+use frustum::Frustum;
+use globals::Globals;
+use gpu_sections::{GpuSectionStore, SectionKey};
+use shader_manager::ShaderSources;
+
+/// Errors the renderer can produce.
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error("no suitable GPU adapter found")]
+    NoAdapter,
+    #[error("device request failed: {0}")]
+    Device(String),
+    #[error("surface configuration failed: {0}")]
+    Surface(String),
+}
+
+/// Per-frame statistics for the debug overlay.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameStats {
+    pub sections_drawn: usize,
+    pub triangles: u32,
+}
+
+/// Everything needed to composite one egui frame.
+pub struct EguiFrame<'a> {
+    pub ctx: &'a egui::Context,
+    pub full_output: &'a egui::FullOutput,
+    pub screen_descriptor: egui_wgpu::ScreenDescriptor,
+}
+
+/// The renderer.
+pub struct Renderer {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    pub adapter_name: String,
+
+    globals_buffer: wgpu::Buffer,
+    bind_group_layout: wgpu::BindGroupLayout,
+    bind_group: wgpu::BindGroup,
+
+    pipeline_terrain: wgpu::RenderPipeline,
+    pipeline_cutout: wgpu::RenderPipeline,
+    pipeline_water: wgpu::RenderPipeline,
+    pipeline_sky: wgpu::RenderPipeline,
+
+    depth_view: wgpu::TextureView,
+    depth_format: wgpu::TextureFormat,
+
+    pub shaders: ShaderSources,
+    pub sections: GpuSectionStore,
+    pub egui_renderer: egui_wgpu::Renderer,
+}
+
+/// Begin a render pass with the 'static lifetime egui-wgpu requires.
+/// wgpu's `forget_lifetime` is sound here: the pass is finished before
+/// the encoder is submitted and nothing outlives this frame.
+fn begin_static_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    descriptor: &wgpu::RenderPassDescriptor<'e>,
+) -> wgpu::RenderPass<'static> {
+    encoder.begin_render_pass(descriptor).forget_lifetime()
+}
+
+impl Renderer {
+    /// Create the renderer for `window`. Async (adapter/device requests).
+    pub async fn new(window: Arc<Window>) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| RenderError::Surface(e.to_string()))?;
+
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .ok_or(RenderError::NoAdapter)?;
+
+        let adapter_name = adapter.get_info().name;
+
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("eldoria-device"),
+                    required_features: wgpu::Features::PUSH_CONSTANTS,
+                    required_limits: wgpu::Limits::default(),
+                    memory_hints: wgpu::MemoryHints::Performance,
+                },
+                None,
+            )
+            .await
+            .map_err(|e| RenderError::Device(e.to_string()))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| RenderError::Surface("no surface formats".into()))?;
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &config);
+
+        // --- Globals --------------------------------------------------------
+        let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("globals"),
+            contents: bytemuck::bytes_of(&[Globals {
+                view_proj: [[0.0; 4]; 4],
+                cam_pos: [0.0; 4],
+                sun_dir: [0.0, 1.0, 0.0, 0.0],
+                sun_color: [1.0, 1.0, 1.0, 1.0],
+                fog_color: [0.6, 0.75, 0.95, 100.0],
+                fog_params: [200.0, 0.0, 0.0, 1.0],
+                cam_right: [1.0, 0.0, 0.0, 0.0],
+                cam_up: [0.0, 1.0, 0.0, 0.0],
+                cam_forward: [0.0, 0.0, -1.0, 0.0],
+                sky_params: [0.5, 1.0, 0.0, 0.0],
+                sky_horizon: [0.7, 0.8, 0.95, 1.0],
+                sky_zenith: [0.3, 0.5, 0.9, 1.0],
+            }]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        // --- Tile texture array + sampler -------------------------------------
+        let (tile_texture, _tile_view) = Self::create_tile_array(&device, &queue);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tiles-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("scene-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(240),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene-bind-group"),
+            layout: &bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&_tile_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        drop(tile_texture); // the view keeps it alive
+
+        // --- Pipelines ---------------------------------------------------------
+        let shaders = ShaderSources::load();
+        let depth_format = wgpu::TextureFormat::Depth24Plus;
+        let (pipeline_terrain, pipeline_cutout, pipeline_water, _terrain_layout) =
+            Self::create_terrain_pipelines(
+                &device,
+                config.format,
+                depth_format,
+                &bind_group_layout,
+                &shaders,
+            );
+        let (pipeline_sky, _sky_layout) =
+            Self::create_sky_pipeline(&device, config.format, &bind_group_layout, &shaders);
+
+        // --- Depth buffer --------------------------------------------------------
+        let depth_view =
+            Self::create_depth_view(&device, config.width, config.height, depth_format);
+
+        let egui_renderer = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            config,
+            adapter_name,
+            globals_buffer,
+            bind_group_layout,
+            bind_group,
+            pipeline_terrain,
+            pipeline_cutout,
+            pipeline_water,
+            pipeline_sky,
+            depth_view,
+            depth_format,
+            shaders,
+            sections: GpuSectionStore::default(),
+            egui_renderer,
+        })
+    }
+
+    fn create_tile_array(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let tiles = textures::generate_all_tiles();
+        let mips = textures::generate_mips(&tiles);
+        let layers = tiles.len() as u32;
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tiles"),
+            size: wgpu::Extent3d {
+                width: textures::TILE_SIZE as u32,
+                height: textures::TILE_SIZE as u32,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: mips.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        for (level, mip) in mips.iter().enumerate() {
+            let w = (textures::TILE_SIZE >> level) as u32;
+            let h = w;
+            queue.write_texture(
+                wgpu::ImageCopyTexture {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(mip),
+                wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: layers,
+                },
+            );
+        }
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("tiles-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        (texture, view)
+    }
+
+    fn create_depth_view(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::TextureView {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("depth"),
+                size: wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn create_terrain_pipelines(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+        layout: &wgpu::BindGroupLayout,
+        shaders: &ShaderSources,
+    ) -> (
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::PipelineLayout,
+    ) {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain"),
+            source: wgpu::ShaderSource::Wgsl(shaders.terrain.as_str().into()),
+        });
+
+        let terrain_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain-layout"),
+            bind_group_layouts: &[layout],
+            push_constant_ranges: &[wgpu::PushConstantRange {
+                stages: wgpu::ShaderStages::VERTEX,
+                range: 0..16,
+            }],
+        });
+
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<TerrainVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 12,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Uint32,
+                    offset: 20,
+                    shader_location: 2,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Uint32,
+                    offset: 24,
+                    shader_location: 3,
+                },
+            ],
+        };
+
+        let make = |entry: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&format!("terrain-{entry}")),
+                layout: Some(&terrain_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: "vs_main",
+                    buffers: std::slice::from_ref(&vertex_layout),
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: entry,
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None, // neighbor culling leaves no backfaces worth rejecting
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: depth_write,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+
+        let opaque = make("fs_main", None, true);
+        let cutout = make("fs_cutout", None, true);
+        let water = make("fs_main", Some(wgpu::BlendState::ALPHA_BLENDING), false);
+        (opaque, cutout, water, terrain_layout)
+    }
+
+    fn create_sky_pipeline(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        layout: &wgpu::BindGroupLayout,
+        shaders: &ShaderSources,
+    ) -> (wgpu::RenderPipeline, wgpu::PipelineLayout) {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky"),
+            source: wgpu::ShaderSource::Wgsl(shaders.sky.as_str().into()),
+        });
+        let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky-layout"),
+            bind_group_layouts: &[layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: "vs_main",
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: "fs_main",
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        (pipeline, sky_layout)
+    }
+
+    /// Re-read shaders from disk and rebuild all pipelines (F5 / hot reload).
+    pub fn reload_shaders(&mut self) -> Result<(), RenderError> {
+        self.shaders = ShaderSources::load();
+        shader_manager::validate_wgsl(&self.shaders.terrain)
+            .and_then(|_| shader_manager::validate_wgsl(&self.shaders.water))
+            .and_then(|_| shader_manager::validate_wgsl(&self.shaders.sky))
+            .map_err(RenderError::Surface)?;
+        let (t, c, w, _layout) = Self::create_terrain_pipelines(
+            &self.device,
+            self.config.format,
+            self.depth_format,
+            &self.bind_group_layout,
+            &self.shaders,
+        );
+        self.pipeline_terrain = t;
+        self.pipeline_cutout = c;
+        self.pipeline_water = w;
+        let (sky, _sky_layout) = Self::create_sky_pipeline(
+            &self.device,
+            self.config.format,
+            &self.bind_group_layout,
+            &self.shaders,
+        );
+        self.pipeline_sky = sky;
+        log::info!("shaders reloaded");
+        Ok(())
+    }
+
+    /// True when any shader file changed on disk (cheap mtime check).
+    pub fn shaders_dirty(&self) -> bool {
+        self.shaders.sources_changed()
+    }
+
+    /// Resize the surface and depth buffer.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        self.depth_view =
+            Self::create_depth_view(&self.device, width, height, self.depth_format);
+    }
+
+    /// Upload (or replace) a section's geometry.
+    pub fn upload_section(&mut self, key: SectionKey, mesh: &SectionMesh, origin: [f32; 3]) {
+        self.sections.upload(&self.device, key, mesh, origin);
+    }
+
+    /// Drop a section's GPU buffers (streamed-out chunk).
+    pub fn remove_section(&mut self, key: &SectionKey) {
+        self.sections.remove(key);
+    }
+
+    pub fn remove_chunk(&mut self, chunk: &eldoria_core::ChunkPos) {
+        let keys: Vec<SectionKey> = self
+            .sections
+            .iter()
+            .filter(|(k, _)| k.chunk == *chunk)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in keys {
+            self.sections.remove(&k);
+        }
+    }
+
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
+    /// Render one frame. Returns draw statistics.
+    pub fn render(&mut self, globals: &Globals, egui: Option<&EguiFrame>) -> FrameStats {
+        self.queue
+            .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&[*globals]));
+
+        let frame = match self.surface.get_current_texture() {
+            Ok(f) => f,
+            Err(_) => {
+                // Outdated/lost surface: reconfigure and skip this frame.
+                self.surface.configure(&self.device, &self.config);
+                return FrameStats::default();
+            }
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame"),
+            });
+
+        let fog = globals.fog_color;
+        let frustum =
+            Frustum::from_view_proj(&glam::Mat4::from_cols_array_2d(&globals.view_proj));
+
+        // Visible sections, front-to-back for opaque (better early-z).
+        let mut visible: Vec<(&SectionKey, &gpu_sections::GpuSection)> = Vec::new();
+        for (key, section) in self.sections.iter() {
+            let o = section.origin;
+            let min = Vec3::new(o[0], o[1], o[2]);
+            let max = min + Vec3::splat(16.0);
+            if frustum.intersects_aabb(min, max) {
+                visible.push((key, section));
+            }
+        }
+        let cam = Vec3::new(globals.cam_pos[0], globals.cam_pos[1], globals.cam_pos[2]);
+        visible.sort_by_key(|(_, s)| {
+            let o = s.origin;
+            -((o[0] - cam.x).mul_add(
+                o[0] - cam.x,
+                (o[1] - cam.y).mul_add(o[1] - cam.y, (o[2] - cam.z) * (o[2] - cam.z)),
+            ) as i64)
+        });
+
+        let mut stats = FrameStats {
+            sections_drawn: visible.len(),
+            triangles: 0,
+        };
+
+        {
+            // --- Pass 1: sky (clears color + depth) -------------------------
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sky"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: fog[0] as f64,
+                            g: fog[1] as f64,
+                            b: fog[2] as f64,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipeline_sky);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        {
+            // --- Pass 2: terrain ----------------------------------------------
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("terrain"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            let draw_set =
+                |pass: &mut wgpu::RenderPass,
+                 pipeline: &wgpu::RenderPipeline,
+                 section: &gpu_sections::GpuSection,
+                 buffers: &Option<gpu_sections::BufferSet>| {
+                    let Some(b) = buffers else { return };
+                    pass.set_pipeline(pipeline);
+                    let origin = [
+                        section.origin[0],
+                        section.origin[1],
+                        section.origin[2],
+                        0.0f32,
+                    ];
+                    pass.set_push_constants(
+                        wgpu::ShaderStages::VERTEX,
+                        0,
+                        bytemuck::bytes_of(&origin),
+                    );
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_vertex_buffer(0, b.vertex.slice(..));
+                    pass.set_index_buffer(b.index.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..b.index_count, 0, 0..1);
+                };
+
+            // Opaque and cutout, front to back.
+            for (_, section) in &visible {
+                draw_set(&mut pass, &self.pipeline_terrain, section, &section.opaque);
+                draw_set(&mut pass, &self.pipeline_cutout, section, &section.cutout);
+            }
+            // Water, back to front for correct blending.
+            for (_, section) in visible.iter().rev() {
+                draw_set(&mut pass, &self.pipeline_water, section, &section.liquid);
+            }
+        }
+
+        for (_, s) in &visible {
+            for b in [&s.opaque, &s.cutout, &s.liquid].into_iter().flatten() {
+                stats.triangles += b.index_count / 3;
+            }
+        }
+
+        // --- Pass 3: egui --------------------------------------------------
+        let mut extra_buffers: Vec<wgpu::CommandBuffer> = Vec::new();
+        if let Some(frame_data) = egui {
+            for (id, delta) in &frame_data.full_output.textures_delta.set {
+                self.egui_renderer
+                    .update_texture(&self.device, &self.queue, *id, delta);
+            }
+            let paint_jobs = frame_data.ctx.tessellate(
+                frame_data.full_output.shapes.clone(),
+                frame_data.screen_descriptor.pixels_per_point,
+            );
+            extra_buffers = self.egui_renderer.update_buffers(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &paint_jobs,
+                &frame_data.screen_descriptor,
+            );
+
+            {
+                let pass_descriptor = wgpu::RenderPassDescriptor {
+                    label: Some("egui"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                };
+                // SAFETY: `forget_lifetime` extends the pass lifetime to
+                // satisfy egui-wgpu's 'static signature. The pass is finished
+                // before the encoder is submitted and nothing outlives this
+                // block.
+                let mut pass = begin_static_pass(&mut encoder, &pass_descriptor);
+                self.egui_renderer.render(
+                    &mut pass,
+                    &paint_jobs,
+                    &frame_data.screen_descriptor,
+                );
+            }
+
+            for id in &frame_data.full_output.textures_delta.free {
+                self.egui_renderer.free_texture(id);
+            }
+        }
+
+        self.queue
+            .submit(std::iter::once(encoder.finish()).chain(extra_buffers));
+        frame.present();
+
+        stats
+    }
+}

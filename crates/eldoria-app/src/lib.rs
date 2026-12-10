@@ -1,0 +1,16 @@
+//! `eldoria-app` — the Heavens of Eldoria game client.
+//!
+//! Winit windowing, a fixed 60 Hz simulation loop, wgpu rendering via
+//! `eldoria-render`, streaming world simulation and the egui interface.
+
+pub mod app;
+pub mod camera;
+pub mod chunk_manager;
+pub mod config;
+pub mod daynight;
+pub mod input;
+pub mod interaction;
+pub mod player;
+pub mod ui;
+
+pub use app::{Eldoria, GameMode, Screen};
