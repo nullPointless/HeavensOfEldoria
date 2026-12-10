@@ -277,16 +277,20 @@ fn tool_icon(c: &mut Canvas, head: [u8; 3], kind: char) {
     }
 }
 
-fn flower(c: &mut Canvas, petal: [u8; 3]) {
+fn flower(c: &mut Canvas, petal: [u8; 3], center: [u8; 3], tall: bool) {
     let petal = [petal[0], petal[1], petal[2], 255u8];
+    let center = [center[0], center[1], center[2], 255u8];
+    let stem_top = if tall { 6 } else { 8 };
     // Stem.
-    for y in 8..15 {
+    for y in stem_top..15 {
         c.put(7, y, [62, 118, 44, 255]);
     }
-    c.put(8, 10, [80, 140, 56, 255]);
+    c.put(8, stem_top + 2, [80, 140, 56, 255]);
     // Petals.
-    c.blob(7, 6, 2.2, petal, 14);
-    c.put(7, 6, [255, 220, 90, 255]); // center
+    let bloom = if tall { 4 } else { 6 };
+    c.blob(7, bloom, 2.2, petal, 14);
+    c.put(7, bloom, center);
+    c.put(8, bloom, center);
 }
 
 fn tall_grass(c: &mut Canvas) {
@@ -301,6 +305,25 @@ fn tall_grass(c: &mut Canvas) {
     }
 }
 
+fn fern(c: &mut Canvas) {
+    // A fern frond: several arching blades from a rooted base.
+    for _ in 0..5 {
+        let base_x = 6 + c.rng.range(4) as i32;
+        let height = 7 + c.rng.range(6) as i32;
+        let lean = c.rng.range(3) as i32 - 1;
+        let green = 92 + c.rng.range(46) as u8;
+        for i in 0..height {
+            let x = base_x + (i * lean) / 4;
+            // Fronds are wider near the middle of each blade.
+            let thick = if i > 1 && i < height - 2 { 1 } else { 0 };
+            c.put(x, 15 - i, [44, green, 34, 255]);
+            if thick > 0 {
+                c.put(x + 1, 15 - i, [38, green - 12, 28, 255]);
+                c.put(x - 1, 15 - i, [50, green + 6, 40, 255]);
+            }
+        }
+    }
+}
 fn torch(c: &mut Canvas) {
     // Stick.
     for y in 6..15 {
@@ -400,8 +423,12 @@ fn generate_tile(tile: Tile) -> [[u8; 4]; TILE_SIZE * TILE_SIZE] {
         Tile::Water => water(&mut c),
         Tile::Torch => torch(&mut c),
         Tile::TallGrass => tall_grass(&mut c),
-        Tile::Poppy => flower(&mut c, [200, 42, 42]),
-        Tile::Dandelion => flower(&mut c, [238, 210, 60]),
+        Tile::Fern => fern(&mut c),
+        Tile::Poppy => flower(&mut c, [200, 42, 42], [40, 30, 30], false),
+        Tile::Dandelion => flower(&mut c, [238, 210, 60], [220, 170, 40], false),
+        Tile::AzureBluet => flower(&mut c, [235, 240, 244], [246, 210, 90], true),
+        Tile::Cornflower => flower(&mut c, [72, 96, 200], [58, 48, 130], true),
+        Tile::OxeyeDaisy => flower(&mut c, [238, 236, 228], [246, 214, 66], false),
         Tile::Stick => {
             for i in 0..9 {
                 c.put(3 + i, 12 - i, [110, 78, 46, 255]);
@@ -504,7 +531,16 @@ mod tests {
             );
         }
         // Cutout tiles must contain transparency.
-        for tile in [Tile::OakLeaves, Tile::Torch, Tile::TallGrass, Tile::Poppy] {
+        for tile in [
+            Tile::OakLeaves,
+            Tile::Torch,
+            Tile::TallGrass,
+            Tile::Fern,
+            Tile::Poppy,
+            Tile::AzureBluet,
+            Tile::Cornflower,
+            Tile::OxeyeDaisy,
+        ] {
             let px = &tiles[tile.layer() as usize];
             assert!(
                 px.iter().any(|p| p[3] == 0),

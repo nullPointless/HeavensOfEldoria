@@ -33,6 +33,10 @@ impl BlockId {
     pub const TALL_GRASS: BlockId = BlockId(15);
     pub const POPPY: BlockId = BlockId(16);
     pub const DANDELION: BlockId = BlockId(17);
+    pub const FERN: BlockId = BlockId(18);
+    pub const AZURE_BLUET: BlockId = BlockId(19);
+    pub const CORNFLOWER: BlockId = BlockId(20);
+    pub const OXEYE_DAISY: BlockId = BlockId(21);
 }
 
 /// How a block is rendered by the mesher.
@@ -96,6 +100,10 @@ pub enum Tile {
     TallGrass,
     Poppy,
     Dandelion,
+    Fern,
+    AzureBluet,
+    Cornflower,
+    OxeyeDaisy,
     // Item icons (not used on block faces).
     Stick,
     CoalIcon,
@@ -109,7 +117,7 @@ pub enum Tile {
 }
 
 impl Tile {
-    pub const ALL: [Tile; 29] = [
+    pub const ALL: [Tile; 33] = [
         Tile::GrassTop,
         Tile::GrassSide,
         Tile::Dirt,
@@ -130,6 +138,10 @@ impl Tile {
         Tile::TallGrass,
         Tile::Poppy,
         Tile::Dandelion,
+        Tile::Fern,
+        Tile::AzureBluet,
+        Tile::Cornflower,
+        Tile::OxeyeDaisy,
         Tile::Stick,
         Tile::CoalIcon,
         Tile::RawIronIcon,
@@ -177,6 +189,10 @@ pub struct BlockDef {
     pub tiles: [Tile; 6],
     /// Tile used for inventory icons.
     pub icon: Tile,
+    /// How much the wind sways this block's vertices (0 = rigid, 1 = full
+    /// sway). Grass and flowers sway from their base; leaves rustle as a
+    /// whole block. Consumed by the mesher as a per-vertex weight.
+    pub wind: f32,
 }
 
 impl BlockDef {
@@ -253,6 +269,7 @@ impl BlockBuilder {
             interaction: None,
             tiles: [tile; 6],
             icon: tile,
+            wind: 0.0,
         })
     }
 
@@ -303,6 +320,12 @@ impl BlockBuilder {
 
     fn interact(mut self, i: Interaction) -> Self {
         self.0.interaction = Some(i);
+        self
+    }
+
+    /// Wind sway weight (0 = rigid, 1 = full sway).
+    fn wind(mut self, w: f32) -> Self {
+        self.0.wind = w.clamp(0.0, 1.0);
         self
     }
 
@@ -468,6 +491,7 @@ fn build_defs() -> Vec<BlockDef> {
             .cull_same()
             .opacity(1)
             .hardness(0.2)
+            .wind(0.35)
             .tile(OakLeaves),
     );
     push(
@@ -516,6 +540,7 @@ fn build_defs() -> Vec<BlockDef> {
             .transparent()
             .replaceable()
             .hardness(0.0)
+            .wind(1.0)
             .tile(TallGrass),
     );
     push(
@@ -524,6 +549,7 @@ fn build_defs() -> Vec<BlockDef> {
             .no_collide()
             .transparent()
             .hardness(0.0)
+            .wind(0.6)
             .tile(Poppy),
     );
     push(
@@ -532,7 +558,45 @@ fn build_defs() -> Vec<BlockDef> {
             .no_collide()
             .transparent()
             .hardness(0.0)
+            .wind(0.6)
             .tile(Dandelion),
+    );
+    push(
+        BlockBuilder::new(BlockId::FERN, "fern")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .replaceable()
+            .hardness(0.0)
+            .wind(0.9)
+            .tile(Fern),
+    );
+    push(
+        BlockBuilder::new(BlockId::AZURE_BLUET, "azure_bluet")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .hardness(0.0)
+            .wind(0.6)
+            .tile(AzureBluet),
+    );
+    push(
+        BlockBuilder::new(BlockId::CORNFLOWER, "cornflower")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .hardness(0.0)
+            .wind(0.6)
+            .tile(Cornflower),
+    );
+    push(
+        BlockBuilder::new(BlockId::OXEYE_DAISY, "oxeye_daisy")
+            .render(RenderType::Cross)
+            .no_collide()
+            .transparent()
+            .hardness(0.0)
+            .wind(0.6)
+            .tile(OxeyeDaisy),
     );
     defs
 }
@@ -554,7 +618,7 @@ fn default_drop(id: BlockId) -> Option<ItemId> {
         BlockId::COAL_ORE => Some(ItemId::COAL),
         BlockId::IRON_ORE => Some(ItemId::RAW_IRON),
         BlockId::OAK_LEAVES => None,
-        BlockId::TALL_GRASS => None,
+        BlockId::TALL_GRASS | BlockId::FERN => None,
         other => Some(ItemId::from_block_unchecked(other)),
     }
 }
@@ -566,12 +630,29 @@ mod tests {
     #[test]
     fn ids_are_contiguous_and_match_constants() {
         let r = blocks();
-        assert_eq!(r.len(), 18);
+        assert_eq!(r.len(), 22);
         for (i, def) in r.iter().enumerate() {
             assert_eq!(def.id.0 as usize, i, "registry order must match id");
         }
         assert_eq!(r.get(BlockId::AIR).name, "air");
         assert_eq!(r.get(BlockId::DANDELION).name, "dandelion");
+        assert_eq!(r.get(BlockId::OXEYE_DAISY).name, "oxeye_daisy");
+    }
+
+    #[test]
+    fn wind_weights_match_render_intents() {
+        let r = blocks();
+        // Only foliage sways; everything structural is rigid.
+        assert_eq!(r.get(BlockId::TALL_GRASS).wind, 1.0);
+        assert_eq!(r.get(BlockId::OAK_LEAVES).wind, 0.35);
+        assert!(r.get(BlockId::FERN).wind > 0.0);
+        for def in r.iter() {
+            if def.render == RenderType::Opaque || def.render == RenderType::Liquid {
+                assert_eq!(def.wind, 0.0, "{} must not sway", def.name);
+            }
+        }
+        // Flowers sway less than grass.
+        assert!(r.get(BlockId::POPPY).wind < r.get(BlockId::TALL_GRASS).wind);
     }
 
     #[test]

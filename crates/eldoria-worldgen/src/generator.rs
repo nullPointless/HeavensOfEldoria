@@ -9,13 +9,16 @@
 
 use eldoria_core::{BlockId, Chunk, ChunkPos, WORLD_H};
 
-use crate::noise::{hash01, Rng};
+use crate::biome::DecorSample;
+use crate::noise::{fbm2, hash01, Rng};
 use crate::terrain::{Terrain, SEA_LEVEL};
 
 /// Chance gates for tree placement derived from the world seed.
 const S_TREE: u64 = 0x7EE;
 const S_TREE_HEIGHT: u64 = 0x7EF;
 const S_VEG: u64 = 0x0EC;
+const S_VEG_VARIETY: u64 = 0x0E9;
+const S_VEG_CLUMP: u64 = 0x0AC;
 const S_BEDROCK: u64 = 0xBED;
 const S_ORE: u64 = 0x0E5;
 const S_ORE_COAL: u64 = 0xC0A1;
@@ -159,7 +162,22 @@ impl OverworldGenerator {
                     continue;
                 }
                 let biome = self.terrain.biome_at(wx, wz);
-                if let Some(dec) = biome.decoration(hash01(self.seed ^ S_VEG, wx, wz)) {
+                // Meadow clumping: a low-frequency density channel makes
+                // lush patches and bare stretches instead of uniform sprinkle.
+                let clump = (fbm2(
+                    self.seed ^ S_VEG_CLUMP,
+                    wx as f32 / 23.0,
+                    wz as f32 / 23.0,
+                    2,
+                ) * 0.5
+                    + 0.5)
+                    .clamp(0.0, 1.0);
+                let sample = DecorSample {
+                    pick: hash01(self.seed ^ S_VEG, wx, wz),
+                    clump,
+                    variety: hash01(self.seed ^ S_VEG_VARIETY, wx, wz),
+                };
+                if let Some(dec) = biome.decoration(sample) {
                     chunk.set(lx, ground + 1, lz, dec);
                 }
             }
@@ -504,6 +522,10 @@ mod tests {
                         if b == BlockId::TALL_GRASS
                             || b == BlockId::POPPY
                             || b == BlockId::DANDELION
+                            || b == BlockId::FERN
+                            || b == BlockId::AZURE_BLUET
+                            || b == BlockId::CORNFLOWER
+                            || b == BlockId::OXEYE_DAISY
                         {
                             decor += 1;
                         }
@@ -512,6 +534,59 @@ mod tests {
             }
         }
         assert!(decor > 8, "decorations {decor}");
+    }
+
+    #[test]
+    fn meadow_has_lush_patches_and_bare_stretches() {
+        // The clump channel must produce visibly denser and sparser areas:
+        // compare decoration rates in the top vs bottom clump terciles
+        // over a broad region.
+        let gen = OverworldGenerator::new(23);
+        let mut lush = 0u32;
+        let mut lush_total = 0u32;
+        let mut bare = 0u32;
+        let mut bare_total = 0u32;
+        for cx in -3..3 {
+            for cz in -3..3 {
+                let c = gen.generate(ChunkPos::new(cx, cz));
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        let wx = cx * 16 + lx as i32;
+                        let wz = cz * 16 + lz as i32;
+                        if c.get(lx, gen.terrain.surface(wx, wz), lz) != BlockId::GRASS_BLOCK {
+                            continue;
+                        }
+                        let clump = (fbm2(
+                            gen.seed ^ S_VEG_CLUMP,
+                            wx as f32 / 23.0,
+                            wz as f32 / 23.0,
+                            2,
+                        ) * 0.5
+                            + 0.5)
+                            .clamp(0.0, 1.0);
+                        let above = c.get(lx, gen.terrain.surface(wx, wz) + 1, lz);
+                        let is_plant = matches!(
+                            above,
+                            BlockId::TALL_GRASS | BlockId::FERN | BlockId::POPPY
+                        );
+                        if clump > 0.62 {
+                            lush_total += 1;
+                            lush += is_plant as u32;
+                        } else if clump < 0.38 {
+                            bare_total += 1;
+                            bare += is_plant as u32;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(lush_total > 200 && bare_total > 200, "need both regions");
+        let lush_rate = lush as f32 / lush_total as f32;
+        let bare_rate = bare as f32 / bare_total as f32;
+        assert!(
+            lush_rate > bare_rate * 1.8,
+            "clumping must matter: lush {lush_rate:.2} vs bare {bare_rate:.2}"
+        );
     }
 
     #[test]

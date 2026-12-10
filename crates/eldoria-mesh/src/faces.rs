@@ -93,7 +93,8 @@ impl FaceTables {
     }
 
     /// Build the lit quad for one face. `height` compresses the top of the
-    /// cell (used for liquid surfaces).
+    /// cell (used for liquid surfaces); `wind` is the quantized sway weight
+    /// packed into the top byte of `light`.
     #[allow(clippy::too_many_arguments)]
     pub fn quad(
         &self,
@@ -105,6 +106,7 @@ impl FaceTables {
         tile: Tile,
         shade_base: f32,
         height: f32,
+        wind: u8,
     ) -> [TerrainVertex; 4] {
         let def = &self.faces[face_index(face)];
         let [nx, ny, nz] = self.neighbor(x, y, z, face);
@@ -160,6 +162,7 @@ impl FaceTables {
                     ((sky / count).min(15)) as u8,
                     ((block_l / count).min(15)) as u8,
                     shade,
+                    wind,
                 ),
             };
         }

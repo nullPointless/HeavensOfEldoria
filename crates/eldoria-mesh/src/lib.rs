@@ -36,13 +36,15 @@ pub struct TerrainVertex {
     pub uv: [f32; 2],
     /// Texture array layer.
     pub layer: u32,
-    /// Packed light: sky | block << 8 | shade << 16.
+    /// Packed: sky (0..15) | block (0..15) << 8 | shade (0..255) << 16 |
+    /// wind weight (0..255) << 24. The shader displaces wind-weighted
+    /// vertices by a time-varying field.
     pub light: u32,
 }
 
 impl TerrainVertex {
-    pub fn pack_light(sky: u8, block: u8, shade: u8) -> u32 {
-        sky as u32 | ((block as u32) << 8) | ((shade as u32) << 16)
+    pub fn pack_light(sky: u8, block: u8, shade: u8, wind: u8) -> u32 {
+        sky as u32 | ((block as u32) << 8) | ((shade as u32) << 16) | ((wind as u32) << 24)
     }
 }
 
@@ -165,13 +167,26 @@ fn add_cube(
         let tile = def.tiles[tile_index(face)];
         let shade_base = face_shade(face);
         let quad = tables.quad(
-            input, x, y, z, face, tile, shade_base, 1.0, // full height
+            input,
+            x,
+            y,
+            z,
+            face,
+            tile,
+            shade_base,
+            1.0, // full height
+            wind_u8(def.wind),
         );
         match render {
             RenderType::Cutout => mesh.cutout.push_quad(quad),
             _ => mesh.opaque.push_quad(quad),
         }
     }
+}
+
+/// Quantized wind weight for a vertex.
+fn wind_u8(wind: f32) -> u8 {
+    (wind.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// Liquid geometry: lowered surface, faces only against see-through cells.
@@ -196,12 +211,13 @@ fn add_liquid(
             continue;
         }
         let tile = reg.get(BlockId::WATER).tiles[tile_index(face)];
-        let quad = tables.quad(input, x, y, z, face, tile, face_shade(face), height);
+        let quad = tables.quad(input, x, y, z, face, tile, face_shade(face), height, 0);
         mesh.liquid.push_quad(quad);
     }
 }
 
-/// Cross geometry: two diagonal quads, own-cell light, no AO.
+/// Cross geometry: two diagonal quads, own-cell light, no AO. Wind bends
+/// the top vertices only — plants are rooted at the base.
 fn add_cross(
     mesh: &mut SectionMesh,
     input: &MeshInput,
@@ -212,7 +228,10 @@ fn add_cross(
     block: BlockId,
 ) {
     let (sky, block_l) = input.light(x, y, z);
-    let light = TerrainVertex::pack_light(sky.min(MAX_LIGHT), block_l, (255.0 * 0.9) as u8);
+    let reg = blocks();
+    let wind = wind_u8(reg.get(block).wind);
+    let light =
+        |w: u8| TerrainVertex::pack_light(sky.min(MAX_LIGHT), block_l, (255.0 * 0.9) as u8, w);
     let layer = tile.layer();
 
     // Vegetation gets a deterministic jitter; torches stay centered.
@@ -231,25 +250,26 @@ fn add_cross(
     let fx = x as f32;
     let fz = z as f32;
 
-    let v = |px: f32, py: f32, pz: f32, u: f32, w: f32| TerrainVertex {
+    let v = |px: f32, py: f32, pz: f32, u: f32, w: f32, wind: u8| TerrainVertex {
         pos: [px, py, pz],
         uv: [u, w],
         layer,
-        light,
+        light: light(wind),
     };
 
-    // Two diagonal quads.
+    // Two diagonal quads: bottom vertices are rooted (wind 0), top
+    // vertices carry the block's sway weight.
     mesh.cutout.push_quad([
-        v(fx + x0, fy, fz + z0, 0.0, 0.0),
-        v(fx + x1, fy, fz + z1, 1.0, 0.0),
-        v(fx + x1, fy + 1.0, fz + z1, 1.0, 1.0),
-        v(fx + x0, fy + 1.0, fz + z0, 0.0, 1.0),
+        v(fx + x0, fy, fz + z0, 0.0, 0.0, 0),
+        v(fx + x1, fy, fz + z1, 1.0, 0.0, 0),
+        v(fx + x1, fy + 1.0, fz + z1, 1.0, 1.0, wind),
+        v(fx + x0, fy + 1.0, fz + z0, 0.0, 1.0, wind),
     ]);
     mesh.cutout.push_quad([
-        v(fx + x0, fy, fz + z1, 0.0, 0.0),
-        v(fx + x1, fy, fz + z0, 1.0, 0.0),
-        v(fx + x1, fy + 1.0, fz + z0, 1.0, 1.0),
-        v(fx + x0, fy + 1.0, fz + z1, 0.0, 1.0),
+        v(fx + x0, fy, fz + z1, 0.0, 0.0, 0),
+        v(fx + x1, fy, fz + z0, 1.0, 0.0, 0),
+        v(fx + x1, fy + 1.0, fz + z0, 1.0, 1.0, wind),
+        v(fx + x0, fy + 1.0, fz + z1, 0.0, 1.0, wind),
     ]);
 }
 
@@ -422,10 +442,50 @@ mod tests {
 
     #[test]
     fn vertex_light_is_packed() {
-        let packed = TerrainVertex::pack_light(15, 0, 200);
+        let packed = TerrainVertex::pack_light(15, 0, 200, 77);
         assert_eq!(packed & 0xFF, 15);
         assert_eq!((packed >> 8) & 0xFF, 0);
         assert_eq!((packed >> 16) & 0xFF, 200);
+        assert_eq!((packed >> 24) & 0xFF, 77);
+    }
+
+    #[test]
+    fn grass_crosses_are_rooted_but_leaves_sway() {
+        let mut view = TestView::new();
+        view.set(BlockPos::new(8, 8, 8), BlockId::TALL_GRASS);
+        view.set(BlockPos::new(10, 8, 8), BlockId::OAK_LEAVES);
+        let mesh = mesh_of(&view);
+
+        // Cross: bottom vertices rigid, top vertices fully swaying.
+        let cross_wind: Vec<u8> = mesh
+            .cutout
+            .vertices
+            .iter()
+            .filter(|v| v.pos[0] > 7.0 && v.pos[0] < 9.0 && v.pos[0] > 7.9)
+            .map(|v| ((v.light >> 24) & 0xFF) as u8)
+            .collect();
+        assert!(cross_wind.iter().any(|w| *w == 0), "rooted bottom");
+        assert!(cross_wind.iter().any(|w| *w > 200), "swaying top");
+
+        // Leaves: all vertices share a partial sway weight.
+        let leaf_wind: Vec<u8> = mesh
+            .cutout
+            .vertices
+            .iter()
+            .filter(|v| v.pos[0] >= 10.0 && v.pos[0] <= 11.0)
+            .map(|v| ((v.light >> 24) & 0xFF) as u8)
+            .collect();
+        assert!(!leaf_wind.is_empty());
+        assert!(
+            leaf_wind.iter().all(|w| (60..=105).contains(w)),
+            "leaves share a ~0.35 sway: {leaf_wind:?}"
+        );
+
+        // Stone: zero wind.
+        let mut view2 = TestView::new();
+        view2.set(BlockPos::new(4, 8, 8), BlockId::STONE);
+        let mesh2 = mesh_of(&view2);
+        assert!(mesh2.opaque.vertices.iter().all(|v| (v.light >> 24) == 0));
     }
 
     #[test]
