@@ -19,6 +19,7 @@ pub mod crafting;
 pub mod error;
 pub mod item;
 pub mod raycast;
+pub mod voxel;
 
 pub use aabb::{sweep_voxels, Aabb};
 pub use blocks::{
@@ -33,3 +34,4 @@ pub use crafting::{find_recipe, recipes, Recipe, RecipeKind};
 pub use error::CoreError;
 pub use item::{item_tool, items, Inventory, ItemDef, ItemId, ItemStack, ToolDef};
 pub use raycast::{raycast_voxels, VoxelRayHit};
+pub use voxel::VoxelView;

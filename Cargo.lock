@@ -674,6 +674,7 @@ name = "eldoria-world"
 version = "0.1.0"
 dependencies = [
  "eldoria-core",
+ "eldoria-worldgen",
  "log",
  "thiserror 1.0.69",
 ]

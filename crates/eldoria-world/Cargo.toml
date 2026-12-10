@@ -12,3 +12,6 @@ authors.workspace = true
 eldoria-core = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+eldoria-worldgen = { workspace = true }

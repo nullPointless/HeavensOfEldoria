@@ -53,6 +53,16 @@ impl SectionLight {
             SectionLight::Dense(a) => a[index] = value,
         }
     }
+
+    /// Demote a dense array back to uniform when all values are equal.
+    pub fn collapse(&mut self) {
+        if let SectionLight::Dense(a) = self {
+            let v0 = a[0];
+            if a.iter().all(|v| *v == v0) {
+                *self = SectionLight::Uniform(v0);
+            }
+        }
+    }
 }
 
 /// One 16³ vertical slice of a chunk.
@@ -134,6 +144,12 @@ impl Section {
     #[inline]
     pub fn set_block_light(&mut self, index: usize, value: u8) {
         self.block_light.set(index, value);
+    }
+
+    /// Collapse both light channels back to uniform storage if possible.
+    pub fn collapse_light(&mut self) {
+        self.sky_light.collapse();
+        self.block_light.collapse();
     }
 }
 
