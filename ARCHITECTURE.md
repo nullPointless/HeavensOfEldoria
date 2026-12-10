@@ -89,7 +89,11 @@ fast-path. Semantics follow Minecraft:
   bleeding, trivially extensible. Tiles are generated procedurally at
   startup (`textures.rs`) with a CPU mip chain.
 - Per-section world origin is a **push constant** (16 bytes) — no per-chunk
-  uniform buffers.
+  uniform buffers. wgpu requires opting in twice: the `PUSH_CONSTANTS`
+  device feature *and* a non-zero `Limits::max_push_constant_size`
+  (default 0). All native backends (Metal, Vulkan, DX12, OpenGL) provide
+  them; a unit test cross-checks the WGSL block size against the requested
+  limit.
 - `ShaderSources` embeds WGSL at compile time and hot-reloads from
   `crates/eldoria-render/shaders/` (mtime polling; F5 forces a rebuild).
   The naga validator runs in unit tests, so shader errors are caught in CI

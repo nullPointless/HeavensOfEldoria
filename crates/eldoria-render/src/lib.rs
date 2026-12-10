@@ -29,6 +29,19 @@ use globals::Globals;
 use gpu_sections::{GpuSectionStore, SectionKey};
 use shader_manager::ShaderSources;
 
+/// Size of the per-section push constant: one `vec4<f32>` world origin fed
+/// to the vertex stage (`terrain.wgsl` / `water.wgsl`).
+///
+/// wgpu gates push constants behind **two** separate opt-ins: the
+/// [`wgpu::Features::PUSH_CONSTANTS`] device feature *and* a non-zero
+/// [`wgpu::Limits::max_push_constant_size`] (which defaults to 0).
+/// Requesting only the feature lets device creation succeed, then pipeline
+/// layout creation fails with "push constant ... exceeds device push
+/// constant size limit 0..0" — seen on first run on Metal. Both are
+/// requested together in [`Renderer::new`], and a unit test cross-checks
+/// this constant against the shaders' push constant block.
+const SECTION_PUSH_CONST_BYTES: u32 = std::mem::size_of::<[f32; 4]>() as u32;
+
 /// Errors the renderer can produce.
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -108,12 +121,31 @@ impl Renderer {
 
         let adapter_name = adapter.get_info().name;
 
+        // Every native wgpu backend (Metal, Vulkan, DX12, OpenGL) provides
+        // push constants, but check anyway so an exotic adapter fails with a
+        // clear message instead of an opaque validation panic mid-init.
+        if !adapter.features().contains(wgpu::Features::PUSH_CONSTANTS) {
+            return Err(RenderError::Device(
+                "adapter does not support push constants; try another GPU or \
+                 force a backend via the WGPU_BACKEND environment variable"
+                    .into(),
+            ));
+        }
+
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("eldoria-device"),
+                    // Per-section origins ride in push constants. wgpu needs
+                    // the feature flag AND a matching limit requested up
+                    // front; the limit defaults to 0, which device creation
+                    // accepts only to fail later at pipeline layout creation
+                    // (the first-run Metal crash).
                     required_features: wgpu::Features::PUSH_CONSTANTS,
-                    required_limits: wgpu::Limits::default(),
+                    required_limits: wgpu::Limits {
+                        max_push_constant_size: SECTION_PUSH_CONST_BYTES,
+                        ..Default::default()
+                    },
                     memory_hints: wgpu::MemoryHints::Performance,
                 },
                 None,
@@ -371,7 +403,7 @@ impl Renderer {
             bind_group_layouts: &[layout],
             push_constant_ranges: &[wgpu::PushConstantRange {
                 stages: wgpu::ShaderStages::VERTEX,
-                range: 0..16,
+                range: 0..SECTION_PUSH_CONST_BYTES,
             }],
         });
 
@@ -775,5 +807,39 @@ impl Renderer {
         frame.present();
 
         stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test for the first-run Metal crash: wgpu gates push
+    /// constants behind BOTH a device feature and a non-zero
+    /// `max_push_constant_size` limit, and the WGSL push constant block must
+    /// fit inside that limit. Parses the shaders with naga and cross-checks
+    /// the actual `var<push_constant>` block size against the Rust-side
+    /// constant, so neither side can drift silently.
+    #[test]
+    fn shader_push_constant_block_fits_requested_limit() {
+        for (name, src) in [
+            ("terrain", shader_manager::EMBEDDED_TERRAIN),
+            ("water", shader_manager::EMBEDDED_WATER),
+        ] {
+            let module = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{name}.wgsl failed to parse: {e}"));
+            let push_sizes: Vec<u32> = module
+                .global_variables
+                .iter()
+                .filter(|(_, var)| var.space == naga::AddressSpace::PushConstant)
+                .map(|(_, var)| module.types[var.ty].inner.size(module.to_ctx()))
+                .collect();
+            assert_eq!(
+                push_sizes,
+                [SECTION_PUSH_CONST_BYTES],
+                "{name}.wgsl: push constant block must match SECTION_PUSH_CONST_BYTES \
+                 (the device limit requested in Renderer::new)"
+            );
+        }
     }
 }
