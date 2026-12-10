@@ -79,7 +79,6 @@ impl ValueNoise {
 struct Canvas {
     px: Vec<[u8; 4]>,
     rng: TileRng,
-    seed: u64,
 }
 
 impl Canvas {
@@ -87,7 +86,6 @@ impl Canvas {
         Self {
             px: vec![[0, 0, 0, 0]; TILE_SIZE * TILE_SIZE],
             rng: TileRng::new(seed),
-            seed,
         }
     }
 
