@@ -33,6 +33,19 @@ pub fn target(world: &World, eye: Vec3, forward: Vec3) -> Option<VoxelRayHit> {
     })
 }
 
+/// Placement target: like [`target`], but the ray passes *through*
+/// replaceable blocks (grass tufts, water) and lands on the solid block
+/// beneath. Placing against that face then fills the replaceable cell —
+/// aiming at a grass tuft replaces the tuft instead of stacking a block on
+/// top of it, Minecraft-style.
+pub fn target_placement(world: &World, eye: Vec3, forward: Vec3) -> Option<VoxelRayHit> {
+    let reg = blocks();
+    eldoria_core::raycast_voxels(eye, forward, REACH, |p| {
+        let def = reg.get(world.block(p));
+        def.targetable() && !def.replaceable
+    })
+}
+
 /// Advance mining. Returns the mined position when it completes.
 pub fn tick_mining(
     world: &World,
@@ -84,24 +97,47 @@ pub fn tick_mining(
     }
 }
 
-/// Break a block, returning the item it drops (survival mode).
+/// Break a block, returning the items it drops (survival mode).
+///
+/// Unsupported cross blocks stacked on top of the broken block (grass,
+/// flowers, torches planted on it) pop off with it, cascading upward.
 pub fn break_block(
     world: &mut World,
     pos: BlockPos,
     held: Option<ItemStack>,
     mode: GameMode,
-) -> Option<ItemId> {
-    let old = world.block(pos);
+) -> Vec<ItemId> {
     let reg = blocks();
-    let def = reg.get(old);
-    let drop = if mode == GameMode::Creative {
-        None
-    } else {
-        let tool = held.and_then(|s| eldoria_core::item_tool(s.item));
-        def.drop_for(tool.as_ref())
-    };
-    world.set_block(pos, BlockId::AIR);
-    drop
+    let mut drops = Vec::new();
+    let mut cell = pos;
+    loop {
+        let def = reg.get(world.block(cell));
+        if def.hardness < 0.0 {
+            break; // unbreakable (bedrock, water): nothing to do
+        }
+        if mode != GameMode::Creative {
+            let tool = held.and_then(|s| eldoria_core::item_tool(s.item));
+            if let Some(item) = def.drop_for(tool.as_ref()) {
+                drops.push(item);
+            }
+        }
+        world.set_block(cell, BlockId::AIR);
+
+        // Pop a cross block that loses its support. Placement requires a
+        // collidable block under crosses, so mirror that rule on removal:
+        // every cross block in the registry needs one. (Air registers with
+        // `RenderType::Cross`, so it must be excluded explicitly.)
+        let above = cell.offset(glam::IVec3::new(0, 1, 0));
+        let above_id = world.block(above);
+        if above_id != BlockId::AIR
+            && reg.get(above_id).render == eldoria_core::RenderType::Cross
+        {
+            cell = above; // it pops on the next loop iteration
+        } else {
+            break;
+        }
+    }
+    drops
 }
 
 /// Try to use (right-click) the targeted block.
@@ -265,10 +301,60 @@ mod tests {
         let mut w = flat_world(40);
         let mut inv = Inventory::new(9);
         w.set_block(BlockPos::new(8, 40, 8), BlockId::OAK_LOG);
-        let drop =
-            break_block(&mut w, BlockPos::new(8, 40, 8), None, GameMode::Survival).unwrap();
-        assert_eq!(inv.add(ItemStack::new(drop, 1)), 0);
-        assert_eq!(inv.count(drop), 1);
+        let drops = break_block(&mut w, BlockPos::new(8, 40, 8), None, GameMode::Survival);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(inv.add(ItemStack::new(drops[0], 1)), 0);
+        assert_eq!(inv.count(drops[0]), 1);
         assert_eq!(w.block(BlockPos::new(8, 40, 8)), BlockId::AIR);
+    }
+
+    #[test]
+    fn placement_through_grass_replaces_the_tuft() {
+        let mut w = flat_world(40);
+        w.set_block(BlockPos::new(8, 41, 8), BlockId::TALL_GRASS);
+        // Aim straight down through the tuft from above.
+        let hit = target_placement(&w, Vec3::new(8.5, 44.0, 8.5), Vec3::new(0.0, -1.0, 0.0))
+            .expect("placement ray must reach the ground block");
+        assert_eq!(hit.pos, BlockPos::new(8, 40, 8));
+        assert_eq!(hit.face, eldoria_core::Face::Up);
+        let stone = ItemId::from_block(BlockId::STONE).unwrap();
+        let player_body = Aabb::centered_xz(0.5, 41.0, 0.5, 0.6, 1.8);
+        assert!(place_block(&mut w, Some(hit), stone, &player_body));
+        // The tuft was replaced, not stacked on top of.
+        assert_eq!(w.block(BlockPos::new(8, 41, 8)), BlockId::STONE);
+        assert_eq!(w.block(BlockPos::new(8, 42, 8)), BlockId::AIR);
+    }
+
+    #[test]
+    fn mining_still_targets_tall_grass() {
+        let mut w = flat_world(40);
+        w.set_block(BlockPos::new(8, 41, 8), BlockId::TALL_GRASS);
+        let hit = target(&w, Vec3::new(8.5, 44.0, 8.5), Vec3::new(0.0, -1.0, 0.0)).unwrap();
+        // The break ray stops at the tuft (it is instantly breakable).
+        assert_eq!(hit.pos, BlockPos::new(8, 41, 8));
+    }
+
+    #[test]
+    fn breaking_support_pops_plants_above() {
+        let mut w = flat_world(40);
+        w.set_block(BlockPos::new(8, 40, 8), BlockId::GRASS_BLOCK);
+        w.set_block(BlockPos::new(8, 41, 8), BlockId::TALL_GRASS);
+        w.set_block(BlockPos::new(8, 42, 8), BlockId::AIR);
+        let drops = break_block(&mut w, BlockPos::new(8, 40, 8), None, GameMode::Survival);
+        // Grass block drops dirt; the popped tuft drops nothing.
+        assert_eq!(drops, vec![ItemId::from_block(BlockId::DIRT).unwrap()]);
+        assert_eq!(w.block(BlockPos::new(8, 40, 8)), BlockId::AIR);
+        assert_eq!(w.block(BlockPos::new(8, 41, 8)), BlockId::AIR);
+    }
+
+    #[test]
+    fn popping_cascades_to_torches() {
+        let mut w = flat_world(40);
+        w.set_block(BlockPos::new(8, 40, 8), BlockId::GRASS_BLOCK);
+        w.set_block(BlockPos::new(8, 41, 8), BlockId::TORCH);
+        let drops = break_block(&mut w, BlockPos::new(8, 40, 8), None, GameMode::Survival);
+        assert_eq!(drops.len(), 2, "dirt + torch");
+        assert!(drops.contains(&ItemId::from_block(BlockId::TORCH).unwrap()));
+        assert_eq!(w.block(BlockPos::new(8, 41, 8)), BlockId::AIR);
     }
 }

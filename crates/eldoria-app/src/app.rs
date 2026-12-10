@@ -207,9 +207,7 @@ impl Eldoria {
                 self.mode,
             ) {
                 let held = self.inventory.get(self.hotbar);
-                if let Some(item) =
-                    interaction::break_block(&mut self.world, pos, held, self.mode)
-                {
+                for item in interaction::break_block(&mut self.world, pos, held, self.mode) {
                     let leftover = self.inventory.add(ItemStack::new(item, 1));
                     if leftover > 0 {
                         log::debug!("inventory full; {leftover} lost");
@@ -598,6 +596,14 @@ impl Eldoria {
         }
         if let Some(held) = self.inventory.get(self.hotbar) {
             let item = held.item;
+            // Placement rays pass through replaceable blocks (grass tufts,
+            // water) so blocks fill the tuft's cell instead of stacking on
+            // top of it.
+            let target = interaction::target_placement(
+                &self.world,
+                self.player.eye(),
+                self.player.forward(),
+            );
             let placed =
                 interaction::place_block(&mut self.world, target, item, &self.player.body());
             if placed && self.mode == GameMode::Survival {
