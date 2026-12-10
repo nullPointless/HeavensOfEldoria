@@ -1,19 +1,5 @@
-// Sky: fullscreen triangle with analytic gradient, sun disc and stars.
-
-struct Globals {
-    view_proj: mat4x4<f32>,
-    cam_pos: vec4<f32>,
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,      // rgb + day_light in w
-    fog_color: vec4<f32>,      // rgb + fog_start in w
-    fog_params: vec4<f32>,     // fog_end, time, underwater, day_factor
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,
-    cam_forward: vec4<f32>,
-    sky_params: vec4<f32>,     // tan_half_fov, aspect, star_visibility, _
-    sky_horizon: vec4<f32>,
-    sky_zenith: vec4<f32>,
-};
+// Sky: fullscreen triangle with an analytic gradient, sun disc and glow,
+// stars and a drifting procedural cloud layer lit by the sun.
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 
@@ -43,16 +29,11 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     return out;
 }
 
-fn hash12(p: vec2<f32>) -> f32 {
-    var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dir = in.ray_dir;
-    let day = globals.fog_params.w;          // 0 night .. 1 day
+    let t = globals.fog_params.y;
+    let day = globals.fog_params.w;      // 0 night .. 1 day
     let star_visibility = globals.sky_params.z;
 
     // Gradient: zenith above, horizon near y=0, darker below.
@@ -62,20 +43,49 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         sky = mix(sky, globals.sky_horizon.rgb * 0.45, clamp(-dir.y * 3.0, 0.0, 1.0));
     }
 
-    // Sun disc + glow.
+    // Sun disc + layered glow that reads as atmospheric scattering.
     let d = max(dot(dir, globals.sun_dir.xyz), 0.0);
     let disc = smoothstep(0.9994, 0.99985, d);
-    let glow = pow(d, 32.0) * 0.18 + pow(d, 350.0) * 0.35;
-    sky += globals.sun_color.rgb * (disc * 2.2 + glow) * day;
+    let glow = pow(d, 24.0) * 0.10 + pow(d, 120.0) * 0.22 + pow(d, 600.0) * 0.5;
+    // Warm terminator glow around the sun near dawn/dusk.
+    let dusk_boost = 1.0 - smoothstep(0.0, 0.5, globals.shadow_params.w);
+    sky += globals.sun_color.rgb * (disc * 2.6 + glow * (1.0 + dusk_boost * 0.8)) * day;
 
-    // Stars: stable grid hash, faded by sky brightness.
+    // Stars: stable grid hash, faded by sky brightness and clouds.
     if (star_visibility > 0.0 && dir.y > 0.0) {
         let grid = floor(dir.xz / max(dir.y, 0.05) * 90.0);
         let h = hash12(grid);
         if (h > 0.995) {
-            let twinkle = 0.6 + 0.4 * sin(globals.fog_params.y * 2.0 + h * 90.0);
+            let twinkle = 0.6 + 0.4 * sin(t * 2.0 + h * 90.0);
             sky += vec3<f32>(star_visibility * twinkle * (h - 0.995) * 180.0);
         }
+    }
+
+    // Clouds: a drifting fbm sheet on a plane above the camera. Coverage
+    // and density come from post_params.w (cloud_cover).
+    let cloud_cover = globals.post_params.w;
+    if (cloud_cover > 0.01 && dir.y > 0.015) {
+        let h = 260.0 + fbm2(dir.xz * 6.0) * 40.0;   // slight sheet relief
+        let cam = globals.cam_pos.xyz;
+        let p = cam.xz + dir.xz / dir.y * h;
+        let wind = vec2<f32>(t * 3.1, t * 1.7);
+        var c = fbm2((p + wind) * 0.0038);
+        c = c * 0.75 + fbm2((p + wind * 2.3) * 0.011) * 0.25;
+
+        let threshold = mix(0.72, 0.32, cloud_cover);
+        let density = smoothstep(threshold, threshold + 0.28, c);
+        // Horizon fade and a soft bottom.
+        let horizon_fade = smoothstep(0.015, 0.16, dir.y);
+
+        // Shading: bright tops toward the sun, shaded undersides.
+        let sun_amt = max(dot(dir, globals.sun_dir.xyz), 0.0) * 0.5 + 0.5;
+        var cloud_col = mix(vec3<f32>(0.62, 0.66, 0.74), vec3<f32>(1.02, 1.0, 0.97), sun_amt);
+        cloud_col = cloud_col * (0.25 + 0.75 * day);
+        // Dawn/dusk tinting.
+        cloud_col = mix(cloud_col, cloud_col * vec3<f32>(1.15, 0.78, 0.6), dusk_boost * 0.55);
+
+        let a = density * horizon_fade * 0.85;
+        sky = mix(sky, cloud_col, a);
     }
 
     return vec4<f32>(sky, 1.0);

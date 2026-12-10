@@ -2,26 +2,15 @@
 //
 // Vertex inputs carry section-local positions; the section's world origin is
 // provided per-draw as a push constant. Light is packed per vertex:
-//   sky (0..15) | block (0..15) << 8 | shade (0..255) << 16
-
-struct Globals {
-    view_proj: mat4x4<f32>,
-    cam_pos: vec4<f32>,
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,      // rgb + day_light in w
-    fog_color: vec4<f32>,      // rgb + fog_start in w
-    fog_params: vec4<f32>,     // fog_end, time, underwater, day_factor
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,
-    cam_forward: vec4<f32>,
-    sky_params: vec4<f32>,     // tan_half_fov, aspect, star_visibility, _
-    sky_horizon: vec4<f32>,
-    sky_zenith: vec4<f32>,
-};
+//   sky (0..15) | block (0..15) << 8 | shade (0..255) << 16 | wind << 24
+// Foliage vertices sway in the wind (common.wgsl); everything else is rigid.
+// The fragment shader combines sky/block light with a PCF sun shadow.
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var tiles: texture_2d_array<f32>;
 @group(0) @binding(2) var tiles_sampler: sampler;
+@group(0) @binding(3) var shadow_map: texture_depth_2d;
+@group(0) @binding(4) var shadow_cmp: sampler_comparison;
 
 var<push_constant> section_origin: vec4<f32>;
 
@@ -39,31 +28,93 @@ struct VsOut {
     @location(2) world_pos: vec3<f32>,
     @location(3) sky_block: vec2<f32>,
     @location(4) shade: f32,
+    @location(5) normal: vec3<f32>,
 };
+
+fn face_normal(local: vec3<f32>) -> vec3<f32> {
+    // Unit-cube vertices: the coordinate at 0 or 1 furthest from 0.5 marks
+    // the face (works for our face tables where exactly one axis sits on
+    // the hull of the cell).
+    let d = abs(local - vec3<f32>(0.5));
+    if (d.x > d.y && d.x > d.z) {
+        return vec3<f32>(sign(local.x - 0.5), 0.0, 0.0);
+    } else if (d.y > d.z) {
+        return vec3<f32>(0.0, sign(local.y - 0.5), 0.0);
+    }
+    return vec3<f32>(0.0, 0.0, sign(local.z - 0.5));
+}
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
-    let world = in.pos + section_origin.xyz;
+    var world = in.pos + section_origin.xyz;
+    let wind = unpack_wind(in.light_packed);
+    if (wind > 0.0) {
+        let t = globals.fog_params.y;
+        let offset = wind_offset(world.xz, t, wind, globals.sky_params.w);
+        world.x = world.x + offset.x;
+        world.z = world.z + offset.y;
+        // Leaves flutter vertically a touch as well.
+        world.y = world.y + sin(t * 2.3 + dot(world.xz, vec2<f32>(0.8, 1.3))) * 0.018 * wind;
+    }
     var out: VsOut;
     out.position = globals.view_proj * vec4<f32>(world, 1.0);
     out.uv = in.uv;
     out.layer = in.layer;
     out.world_pos = world;
-    out.sky_block = vec2<f32>(
-        f32(in.light_packed & 0xFFu),
-        f32((in.light_packed >> 8u) & 0xFFu),
-    ) / 15.0;
-    out.shade = f32((in.light_packed >> 16u) & 0xFFu) / 255.0;
+    out.sky_block = vec2<f32>(unpack_sky(in.light_packed), unpack_block_light(in.light_packed));
+    out.shade = unpack_shade(in.light_packed);
+    out.normal = face_normal(in.pos - floor(in.pos + 0.5) + vec3<f32>(0.5));
     return out;
+}
+
+/// 4-tap percentage-closer filtered sun shadow with distance fade.
+fn sun_shadow(world_pos: vec3<f32>) -> f32 {
+    let strength = globals.shadow_params.y;
+    if (strength <= 0.001) {
+        return 1.0;
+    }
+    let dist = distance(globals.cam_pos.xyz, world_pos);
+    let fade_start = globals.shadow_params.z;
+    if (dist > fade_start + 28.0) {
+        return 1.0;
+    }
+    let fade = smoothstep(fade_start, fade_start + 28.0, dist);
+
+    let sc = globals.shadow_view_proj * vec4<f32>(world_pos, 1.0);
+    let ndc = vec2<f32>(sc.x / sc.w, sc.y / sc.w);
+    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
+        return 1.0;
+    }
+    let uv = ndc * 0.5 + vec2<f32>(0.5);
+    let depth_ref = sc.z / sc.w * 0.5 + 0.5 - 0.0012; // constant depth bias
+
+    let texel = globals.shadow_params.x;
+    var s = 0.0;
+    // Rotated quad taps for a cheap soft edge.
+    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>(-0.5, -0.5) * texel, depth_ref);
+    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>( 0.5, -0.5) * texel, depth_ref);
+    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>(-0.5,  0.5) * texel, depth_ref);
+    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>( 0.5,  0.5) * texel, depth_ref);
+    let lit = s * 0.25;
+
+    // Shadowed areas keep a fraction of sky light (ambient fill), and the
+    // effect fades with distance where the cascade ends.
+    let shadowed = mix(0.32, 1.0, lit);
+    return mix(shadowed, 1.0, fade);
 }
 
 fn apply_lighting(albedo: vec3<f32>, in: VsOut) -> vec3<f32> {
     let day = globals.sun_color.w;
-    let sky_l = in.sky_block.x * day;
+    // Gamma-ish falloff: caves get properly darker instead of linear gray.
+    let sky_l = pow(in.sky_block.x, 1.45) * day;
     let block_l = in.sky_block.y;
-    // Torch light is warm; sky light is neutral.
-    let torch_tint = vec3<f32>(1.0, 0.85, 0.62);
-    let light = min(vec3<f32>(1.0), vec3<f32>(sky_l) + block_l * torch_tint);
+    let shadow = sun_shadow(in.world_pos);
+    // Torch light is warm; sky light is neutral and sun-shadow modulated.
+    let torch_tint = vec3<f32>(1.0, 0.82, 0.58);
+    let sky_term = sky_l * shadow;
+    // A whisper of night ambient so the world never goes pitch black.
+    let ambient = vec3<f32>(0.012, 0.016, 0.028);
+    let light = min(vec3<f32>(1.35), vec3<f32>(sky_term) + block_l * block_l * torch_tint + ambient);
     return albedo * light * in.shade;
 }
 

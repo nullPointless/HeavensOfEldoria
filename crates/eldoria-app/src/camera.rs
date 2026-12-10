@@ -2,6 +2,7 @@
 
 use eldoria_render::frustum::perspective_wgpu;
 use eldoria_render::globals::Globals;
+use eldoria_render::shadow;
 use glam::{Mat4, Quat, Vec3};
 
 use crate::bobbing::BobState;
@@ -81,6 +82,13 @@ impl Camera {
         };
         let up = self.up;
 
+        // Sun shadow cascade: strength follows the sun's elevation.
+        let light_vp = shadow::sun_shadow_view_proj(sky.sun_dir, self.eye);
+        let strength = shadow::shadow_strength(sky.sun_dir.y);
+
+        // Wind strength breathes slowly so gusts come and go.
+        let wind = 0.62 + 0.38 * (time_seconds * 0.11).sin();
+
         Globals {
             view_proj: self.view_proj.to_cols_array_2d(),
             cam_pos: [self.eye.x, self.eye.y, self.eye.z, 0.0],
@@ -105,10 +113,18 @@ impl Camera {
                 (self.fov_y.to_radians() * 0.5).tan(),
                 self.aspect,
                 star_visibility,
-                0.0,
+                wind,
             ],
             sky_horizon: [sky.horizon[0], sky.horizon[1], sky.horizon[2], 1.0],
             sky_zenith: [sky.zenith[0], sky.zenith[1], sky.zenith[2], 1.0],
+            shadow_view_proj: light_vp.to_cols_array_2d(),
+            shadow_params: [
+                1.0 / shadow::SHADOW_MAP_SIZE as f32,
+                strength,
+                shadow::FADE_START,
+                sky.sun_dir.y,
+            ],
+            post_params: [1.12, 1.10, 0.30, 0.46],
         }
     }
 }

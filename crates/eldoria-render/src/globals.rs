@@ -1,7 +1,7 @@
 //! The global uniform block shared by every shader.
 //!
-//! Layout must match the `Globals` struct in all WGSL files exactly
-//! (validated by the shader manager's naga test).
+//! Layout must match the `Globals` struct in `common.wgsl` exactly
+//! (validated by the shader manager's naga tests).
 
 /// Global shader uniform (WGSL-friendly: all fields are vec4/mat4 rows).
 #[repr(C)]
@@ -21,14 +21,21 @@ pub struct Globals {
     pub cam_right: [f32; 4],
     pub cam_up: [f32; 4],
     pub cam_forward: [f32; 4],
-    /// x = tan(fov/2), y = aspect, z = star visibility, w = unused.
+    /// x = tan(fov/2), y = aspect, z = star visibility, w = wind strength.
     pub sky_params: [f32; 4],
     pub sky_horizon: [f32; 4],
     pub sky_zenith: [f32; 4],
+    /// Light-space view-projection of the sun shadow cascade.
+    pub shadow_view_proj: [[f32; 4]; 4],
+    /// x = 1/shadow_map_size, y = shadow strength, z = fade start distance,
+    /// w = sun elevation (for dawn/dusk effects).
+    pub shadow_params: [f32; 4],
+    /// x = exposure, y = saturation, z = vignette, w = cloud coverage.
+    pub post_params: [f32; 4],
 }
 
 impl Globals {
-    pub const WGSL_SIZE: u64 = 240;
+    pub const WGSL_SIZE: u64 = 336;
 
     pub fn is_valid_size(&self) -> bool {
         std::mem::size_of::<Globals>() as u64 == Self::WGSL_SIZE
@@ -41,7 +48,7 @@ mod tests {
 
     #[test]
     fn globals_size_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<Globals>(), 240);
+        assert_eq!(std::mem::size_of::<Globals>(), 336);
         let g = Globals {
             view_proj: [[0.0; 4]; 4],
             cam_pos: [0.0; 4],
@@ -55,6 +62,9 @@ mod tests {
             sky_params: [0.0; 4],
             sky_horizon: [0.0; 4],
             sky_zenith: [0.0; 4],
+            shadow_view_proj: [[0.0; 4]; 4],
+            shadow_params: [0.0; 4],
+            post_params: [0.0; 4],
         };
         assert!(g.is_valid_size());
     }
