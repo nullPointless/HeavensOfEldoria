@@ -115,6 +115,15 @@ fast-path. Semantics follow Minecraft:
   (default 0). All native backends (Metal, Vulkan, DX12, OpenGL) provide
   them; a unit test cross-checks the WGSL block size against the requested
   limit.
+- **Render pass usage scopes** (hardware-only validation): a texture may not
+  be a sampled resource and a `DEPTH_STENCIL_WRITE` attachment in the *same*
+  render pass. The shadow pass therefore has its own bind group
+  (globals + tiles only, never the shadow map) — two unit tests pin both
+  the Rust layout and `shadow.wgsl` against ever binding the shadow map.
+  Likewise, texture uploads through `Queue::write_texture` must follow
+  `validate_linear_texture_data` semantics (row pitch spans *one* array
+  layer); a regression test replicates the formula against the generated
+  mip data. CI has no adapter, so these checks are the only guard.
 - **Wind**: blocks carry a sway weight (`BlockDef::wind`); the mesher packs
   it into the light word's top byte (bottom vertices of plants are rooted,
   tops sway; leaves rustle as whole blocks). The vertex shaders displace

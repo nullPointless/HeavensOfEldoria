@@ -94,6 +94,9 @@ pub struct Renderer {
     /// Sun shadow cascade (depth-only).
     shadow_view: wgpu::TextureView,
     shadow_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline_layout: wgpu::PipelineLayout,
+    /// Bind group without the shadow map — see `shadow_bind_group_entries`.
+    shadow_bind_group: wgpu::BindGroup,
 
     pipeline_terrain: wgpu::RenderPipeline,
     pipeline_cutout: wgpu::RenderPipeline,
@@ -305,6 +308,47 @@ impl Renderer {
                 ],
             });
 
+        // --- Shadow pass bind group ------------------------------------------
+        // The shadow pass must NOT reuse the scene bind group: it writes the
+        // shadow map as its depth-stencil attachment, and a texture cannot be
+        // a sampled RESOURCE and a DEPTH_STENCIL_WRITE attachment within one
+        // render pass (usage scope) — wgpu rejects the pass with
+        // "conflicting usages". shadow.wgsl only needs globals and the tile
+        // array (foliage alpha tests), so it gets its own bind group without
+        // the shadow map. Entries live in `shadow_bind_group_entries()`.
+        let shadow_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shadow-layout"),
+                entries: &shadow_bind_group_entries(),
+            });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow-bind"),
+            layout: &shadow_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&tile_texture),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shadow-pipeline-layout"),
+                bind_group_layouts: &[&shadow_bind_group_layout],
+                push_constant_ranges: &[wgpu::PushConstantRange {
+                    stages: wgpu::ShaderStages::VERTEX,
+                    range: 0..SECTION_PUSH_CONST_BYTES,
+                }],
+            });
+
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene-bind"),
             layout: &bind_group_layout,
@@ -402,7 +446,7 @@ impl Renderer {
 
         // --- Pipelines ---------------------------------------------------------
         let shaders = ShaderSources::load();
-        let (pipeline_terrain, pipeline_cutout, pipeline_water, terrain_layout) =
+        let (pipeline_terrain, pipeline_cutout, pipeline_water, _terrain_layout) =
             Self::create_terrain_pipelines(
                 &device,
                 SCENE_FORMAT,
@@ -412,7 +456,8 @@ impl Renderer {
             );
         let (pipeline_sky, _sky_layout) =
             Self::create_sky_pipeline(&device, SCENE_FORMAT, &bind_group_layout, &shaders);
-        let shadow_pipeline = Self::create_shadow_pipeline(&device, &terrain_layout, &shaders);
+        let shadow_pipeline =
+            Self::create_shadow_pipeline(&device, &shadow_pipeline_layout, &shaders);
         let post_pipeline = Self::create_post_pipeline(
             &device,
             config.format,
@@ -439,6 +484,8 @@ impl Renderer {
             post_bind_group,
             shadow_view,
             shadow_pipeline,
+            shadow_pipeline_layout,
+            shadow_bind_group,
             pipeline_terrain,
             pipeline_cutout,
             pipeline_water,
@@ -645,11 +692,11 @@ impl Renderer {
     }
 
     /// Depth-only sun pass with alpha testing so foliage casts honest
-    /// shadows. Shares the terrain bind group (globals + tiles) and the
-    /// terrain push-constant layout.
+    /// shadows. Uses the dedicated shadow bind group (globals + tiles, never
+    /// the shadow map itself) and the same push-constant layout as terrain.
     fn create_shadow_pipeline(
         device: &wgpu::Device,
-        terrain_layout: &wgpu::PipelineLayout,
+        pipeline_layout: &wgpu::PipelineLayout,
         shaders: &ShaderSources,
     ) -> wgpu::RenderPipeline {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -684,7 +731,7 @@ impl Renderer {
         };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow"),
-            layout: Some(terrain_layout),
+            layout: Some(pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: "vs_main",
@@ -832,7 +879,7 @@ impl Renderer {
             shader_manager::validate_wgsl(src)
                 .map_err(|e| RenderError::Surface(format!("{name}.wgsl: {e}")))?;
         }
-        let (t, c, w, terrain_layout) = Self::create_terrain_pipelines(
+        let (t, c, w, _terrain_layout) = Self::create_terrain_pipelines(
             &self.device,
             SCENE_FORMAT,
             self.depth_format,
@@ -849,8 +896,11 @@ impl Renderer {
             &self.shaders,
         );
         self.pipeline_sky = sky;
-        self.shadow_pipeline =
-            Self::create_shadow_pipeline(&self.device, &terrain_layout, &self.shaders);
+        self.shadow_pipeline = Self::create_shadow_pipeline(
+            &self.device,
+            &self.shadow_pipeline_layout,
+            &self.shaders,
+        );
         self.post_pipeline = Self::create_post_pipeline(
             &self.device,
             self.config.format,
@@ -1014,7 +1064,7 @@ impl Renderer {
                             0,
                             bytemuck::bytes_of(&origin),
                         );
-                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_bind_group(0, &self.shadow_bind_group, &[]);
                         pass.set_vertex_buffer(0, b.vertex.slice(..));
                         pass.set_index_buffer(b.index.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..b.index_count, 0, 0..1);
@@ -1225,6 +1275,43 @@ fn tile_mip_copy(level: u32, layers: u32) -> (wgpu::ImageDataLayout, wgpu::Exten
     )
 }
 
+/// Bind group entries for the shadow pass — exactly the scene bindings the
+/// depth-only pass needs (globals, tile array, sampler) and deliberately
+/// WITHOUT the shadow map: that texture is the pass's depth-stencil
+/// attachment, and wgpu forbids a texture from being a sampled RESOURCE and
+/// a DEPTH_STENCIL_WRITE attachment in the same render pass (usage scope).
+/// Kept as a pure function so the regression test can assert the entries.
+fn shadow_bind_group_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
+    [
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(Globals::WGSL_SIZE),
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1314,6 +1401,53 @@ mod tests {
                 required <= available,
                 "mip {level}: wgpu requires {required} source bytes but only {available} exist"
             );
+        }
+    }
+
+    /// Regression test for the third first-run Metal crash: the shadow pass
+    /// reused the scene bind group, which binds the shadow map as a sampled
+    /// resource — while the pass wrote that same texture as its depth
+    /// attachment. wgpu forbids a texture from being RESOURCE and
+    /// DEPTH_STENCIL_WRITE within one render pass ("conflicting usages" at
+    /// `RenderPass::end`, hardware-only since CI has no adapter). The shadow
+    /// pipeline now has its own bind group; these two checks pin both sides:
+    /// the Rust layout must contain no depth-sampled texture or comparison
+    /// sampler, and shadow.wgsl must not declare any either.
+    #[test]
+    fn shadow_bind_group_never_binds_the_shadow_map() {
+        for entry in shadow_bind_group_entries() {
+            match entry.ty {
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    ..
+                } => panic!("binding {} must not sample a depth texture", entry.binding),
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison) => {
+                    panic!("binding {} must not be a comparison sampler", entry.binding)
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_shader_never_declares_the_shadow_map() {
+        let module = naga::front::wgsl::parse_str(ShaderSources::load().shadow.as_str())
+            .expect("shadow.wgsl parses");
+        for (_, var) in module.global_variables.iter() {
+            match module.types[var.ty].inner {
+                naga::TypeInner::Image {
+                    class: naga::ImageClass::Depth { .. },
+                    ..
+                } => panic!(
+                    "shadow.wgsl must not sample a depth texture — the pass \
+                     writes the shadow map as its depth attachment"
+                ),
+                naga::TypeInner::Sampler { comparison: true } => panic!(
+                    "shadow.wgsl must not use a comparison sampler — the pass \
+                     writes the shadow map as its depth attachment"
+                ),
+                _ => {}
+            }
         }
     }
 }
