@@ -70,9 +70,9 @@ impl DayNight {
         let dusk = (1.0 - (sun_elevation / 0.28).abs()).clamp(0.0, 1.0)
             * (1.0 - daylight).clamp(0.0, 1.0);
 
-        const ZENITH_DAY: [f32; 3] = [0.30, 0.52, 0.92];
+        const ZENITH_DAY: [f32; 3] = [0.19, 0.42, 0.98];
         const ZENITH_NIGHT: [f32; 3] = [0.012, 0.02, 0.06];
-        const HORIZON_DAY: [f32; 3] = [0.66, 0.79, 0.95];
+        const HORIZON_DAY: [f32; 3] = [0.60, 0.80, 0.99];
         const HORIZON_NIGHT: [f32; 3] = [0.05, 0.06, 0.12];
         const DUSK_COLOR: [f32; 3] = [0.98, 0.52, 0.30];
         const SUN_DAY: [f32; 3] = [1.0, 0.98, 0.92];

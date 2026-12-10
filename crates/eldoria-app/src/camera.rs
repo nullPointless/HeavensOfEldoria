@@ -124,7 +124,7 @@ impl Camera {
                 shadow::FADE_START,
                 sky.sun_dir.y,
             ],
-            post_params: [1.12, 1.10, 0.30, 0.46],
+            post_params: [1.10, 1.14, 0.28, 0.55],
         }
     }
 }

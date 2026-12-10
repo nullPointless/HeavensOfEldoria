@@ -23,7 +23,8 @@ pub mod voxel;
 
 pub use aabb::{sweep_voxels, Aabb};
 pub use blocks::{
-    blocks, BlockDef, BlockId, BlockRegistry, Interaction, RenderType, Tile, ToolKind, ToolUse,
+    blocks, flow_block, is_water, water_level, water_surface, BlockDef, BlockId, BlockRegistry,
+    Interaction, RenderType, Tile, ToolKind, ToolUse,
 };
 pub use chunk::{Chunk, Section};
 pub use coords::{

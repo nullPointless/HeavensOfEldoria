@@ -236,12 +236,8 @@ const STONE_SHADES: [[u8; 3]; 4] = [
     [141, 141, 141],
 ];
 const SAND_SHADES: [[u8; 3]; 3] = [[210, 197, 152], [219, 207, 163], [228, 217, 175]];
-const GRASS_GREENS: [[u8; 3]; 4] = [
-    [96, 157, 60],
-    [110, 173, 68],
-    [121, 186, 76],
-    [132, 198, 84],
-];
+const GRASS_GREENS: [[u8; 3]; 4] =
+    [[88, 148, 54], [98, 160, 60], [106, 170, 66], [114, 180, 72]];
 const PLANK_SHADES: [[u8; 3]; 3] = [[148, 116, 69], [160, 127, 77], [170, 136, 84]];
 
 fn grass_top(c: &mut Canvas) {
@@ -515,13 +511,15 @@ fn planks(c: &mut Canvas, base_shift: i32) {
 }
 
 fn water(c: &mut Canvas) {
-    let shades = [[42, 88, 190], [50, 102, 205], [58, 114, 214]];
+    // Shader-pack teal, not cobalt: the fresnel sky reflection and sun
+    // glitter in water.wgsl ride on top of this base.
+    let shades = [[22, 82, 128], [28, 94, 140], [34, 106, 152]];
     c.fill_shades(&shades, &[0.35, 0.42, 0.23], 4.5);
     // Soft horizontal wave lines.
     for y in [2, 7, 12] {
         for x in 0..16 {
             if c.rng.f32() < 0.6 {
-                c.put(x, y, [96, 148, 232, 255]);
+                c.put(x, y, [72, 140, 176, 255]);
             }
         }
         if c.rng.f32() < 0.5 {

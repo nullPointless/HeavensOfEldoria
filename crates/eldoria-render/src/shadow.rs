@@ -76,6 +76,39 @@ mod tests {
 
     const EPS: f32 = 1e-3;
 
+    /// Regression test for the "shadow follows the player" hardware-only
+    /// bug: `Mat4::orthographic_rh` maps the depth range into **[0, 1]**
+    /// (wgpu's zero-to-one convention), so the shaders must compare
+    /// `sc.z / sc.w` *directly*. A GL-style `* 0.5 + 0.5` remap halves the
+    /// reference depth and shadows the entire cascade. This test pins the
+    /// convention on the Rust side of the contract.
+    #[test]
+    fn shadow_depth_range_is_zero_to_one() {
+        let sun = Vec3::new(0.6, 0.7, 0.3).normalize();
+        let cam = Vec3::new(12.0, 64.0, -5.0);
+        let m = sun_shadow_view_proj(sun, cam);
+
+        // The cascade center sits mid-depth, NOT at 0.25 (where a halved
+        // reference would land). DEPTH_HALF up-sun is the eye; near = 0.5,
+        // far = 2 * DEPTH_HALF.
+        let center = m * cam.extend(1.0);
+        let z_mid = center.z / center.w;
+        assert!(
+            (z_mid - 0.5).abs() < 0.02,
+            "cascade center must project to ~0.5, got {z_mid}"
+        );
+
+        // The far plane sits DEPTH_HALF below the camera (i.e. 640 from the
+        // eye at DEPTH_HALF up-sun); the near plane is just below the eye.
+        let far_pt = cam - sun * (DEPTH_HALF - 12.0);
+        let z_far = (m * far_pt.extend(1.0)).z / (m * far_pt.extend(1.0)).w;
+        assert!(z_far > 0.98 && z_far <= 1.0, "far plane: {z_far}");
+
+        let near_pt = cam + sun * (DEPTH_HALF - 12.0);
+        let z_near = (m * near_pt.extend(1.0)).z / (m * near_pt.extend(1.0)).w;
+        assert!((0.0..0.05).contains(&z_near), "near plane: {z_near}");
+    }
+
     #[test]
     fn camera_center_lands_in_the_middle_of_the_map() {
         let sun = Vec3::new(0.6, 0.7, 0.3).normalize();

@@ -24,7 +24,7 @@ pub use bundle::{MeshInput, SECTION_BUNDLE_DIM, SECTION_BUNDLE_VOLUME};
 pub use faces::FaceTables;
 
 use eldoria_core::blocks::{blocks, RenderType, Tile};
-use eldoria_core::{BlockId, Face, MAX_LIGHT};
+use eldoria_core::{is_water, water_level, water_surface, BlockId, Face, MAX_LIGHT};
 
 /// A vertex as consumed by the terrain shader.
 #[repr(C)]
@@ -102,8 +102,8 @@ fn face_shade(face: Face) -> f32 {
     }
 }
 
-/// Height of a liquid surface relative to the cell top.
-const LIQUID_SURFACE: f32 = 14.0 / 16.0;
+// Liquid surface heights come from [`eldoria_core::water_surface`];
+// sources sit at 14/16 like Minecraft.
 
 /// Build the mesh for one section from its voxel bundle.
 pub fn build_section_mesh(input: &MeshInput) -> SectionMesh {
@@ -189,7 +189,13 @@ fn wind_u8(wind: f32) -> u8 {
     (wind.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Liquid geometry: lowered surface, faces only against see-through cells.
+/// Liquid geometry: sloped per-corner surface heights (streams visibly
+/// flow downhill), faces only against see-through cells.
+///
+/// A corner's height is the average surface height of the water cells
+/// sharing that lattice corner (falling columns count as full height).
+/// Neighboring sections compute the same average from the same four cells,
+/// so shared corners match exactly and the surface stays watertight.
 fn add_liquid(
     mesh: &mut SectionMesh,
     input: &MeshInput,
@@ -198,20 +204,54 @@ fn add_liquid(
     y: usize,
     z: usize,
 ) {
-    let above = input.block(x, y + 1, z);
     let reg = blocks();
-    let top_lowered = above != BlockId::WATER;
-    let height = if top_lowered { LIQUID_SURFACE } else { 1.0 };
+    let own_level = water_level(input.block(x, y, z)).expect("liquid cells are water");
+    let above_water = is_water(input.block(x, y + 1, z));
+    let own_surface = if above_water {
+        1.0
+    } else {
+        water_surface(own_level)
+    };
+
+    // Corner heights: `heights[cx][cz]` addresses the lattice corner at
+    // cell offset (cx, cz); it is shared with the cells offset by
+    // (cx-1..cx, cz-1..cz) — all within the one-cell bundle border.
+    let mut heights = [[own_surface; 2]; 2];
+    for (cx, row) in heights.iter_mut().enumerate() {
+        for (cz, corner) in row.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            let mut count = 0u32;
+            for dx in [cx as i32 - 1, cx as i32] {
+                for dz in [cz as i32 - 1, cz as i32] {
+                    let bx = (x as i32 + dx + 1) as usize;
+                    let bz = (z as i32 + dz + 1) as usize;
+                    if let Some(level) = water_level(input.block_bundle(bx, y + 1, bz)) {
+                        let h = if is_water(input.block_bundle(bx, y + 2, bz)) {
+                            1.0
+                        } else {
+                            water_surface(level)
+                        };
+                        sum += h;
+                        count += 1;
+                    }
+                }
+            }
+            if count > 0 {
+                *corner = sum / count as f32;
+            }
+        }
+    }
 
     for face in Face::ALL {
         let n = tables.neighbor(x, y, z, face);
         let neighbor = input.block_bundle(n[0], n[1], n[2]);
         let ndef = reg.get(neighbor);
-        if ndef.opaque || neighbor == BlockId::WATER {
+        if ndef.opaque || is_water(neighbor) {
             continue;
         }
         let tile = reg.get(BlockId::WATER).tiles[tile_index(face)];
-        let quad = tables.quad(input, x, y, z, face, tile, face_shade(face), height, 0);
+        let quad =
+            tables.quad_corners(input, x, y, z, face, tile, face_shade(face), heights, 0);
         mesh.liquid.push_quad(quad);
     }
 }
@@ -405,7 +445,10 @@ mod tests {
             .collect();
         assert!(!top_verts.is_empty());
         for y in top_verts {
-            assert!((y - (8.0 + LIQUID_SURFACE)).abs() < 1e-6, "y={y}");
+            assert!(
+                (y - (8.0 + eldoria_core::water_surface(8))).abs() < 1e-6,
+                "y={y}"
+            );
         }
     }
 

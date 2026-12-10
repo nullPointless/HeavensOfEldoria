@@ -19,6 +19,7 @@ use crate::camera::Camera;
 use crate::chunk_manager::ChunkManager;
 use crate::config::Config;
 use crate::daynight::DayNight;
+use crate::fluid;
 use crate::input::InputState;
 use crate::interaction;
 use crate::player::{Intent, Player};
@@ -58,6 +59,8 @@ pub struct Eldoria {
     pub world: World,
     pub chunk_mgr: ChunkManager,
     pub player: Player,
+    /// Flowing-water simulation (spreading, falling, drying up).
+    pub fluid: fluid::FluidSim,
     pub daynight: DayNight,
     pub input: InputState,
     pub ui: UiState,
@@ -117,6 +120,7 @@ impl Eldoria {
             mode: GameMode::Creative,
             screen: Screen::Loading,
             mining: None,
+            fluid: fluid::FluidSim::default(),
             bob: ViewBob::default(),
             sprint_active: false,
             fov_blend: 0.0,
@@ -188,6 +192,7 @@ impl Eldoria {
             return;
         }
         self.daynight.advance(dt);
+        self.fluid.update(dt, &mut self.world);
 
         let intent = if self.ui.any_open() {
             Intent::default()
@@ -246,6 +251,8 @@ impl Eldoria {
                         log::debug!("inventory full; {leftover} lost");
                     }
                 }
+                // Breaking a wall lets neighbors flow/fall into the hole.
+                self.fluid.schedule_around(pos);
                 self.mining = None;
             }
         } else {
@@ -641,8 +648,15 @@ impl Eldoria {
             );
             let placed =
                 interaction::place_block(&mut self.world, target, item, &self.player.body());
-            if placed && self.mode == GameMode::Survival {
-                self.inventory.take_one(self.hotbar);
+            if placed {
+                // Water sources start flowing; solid blocks dam a stream.
+                let cell = target
+                    .map(|hit| hit.pos.offset(hit.face.normal()))
+                    .unwrap_or_default();
+                self.fluid.schedule_around(cell);
+                if self.mode == GameMode::Survival {
+                    self.inventory.take_one(self.hotbar);
+                }
             }
         }
     }

@@ -108,6 +108,37 @@ impl FaceTables {
         height: f32,
         wind: u8,
     ) -> [TerrainVertex; 4] {
+        self.quad_corners(
+            input,
+            x,
+            y,
+            z,
+            face,
+            tile,
+            shade_base,
+            [[height, height], [height, height]],
+            wind,
+        )
+    }
+
+    /// Like [`quad`], but with one height per top-face lattice corner
+    /// (`heights[cx][cz]`, the corner at cell offset `cx`/`cz`). Sloped
+    /// liquid surfaces pass the averaged neighbor heights so streams
+    /// visibly flow downhill; shared corners compute identically across
+    /// section borders, keeping the surface watertight.
+    #[allow(clippy::too_many_arguments)]
+    pub fn quad_corners(
+        &self,
+        input: &MeshInput,
+        x: usize,
+        y: usize,
+        z: usize,
+        face: Face,
+        tile: Tile,
+        shade_base: f32,
+        heights: [[f32; 2]; 2],
+        wind: u8,
+    ) -> [TerrainVertex; 4] {
         let def = &self.faces[face_index(face)];
         let [nx, ny, nz] = self.neighbor(x, y, z, face);
         let layer = tile.layer();
@@ -126,7 +157,7 @@ impl FaceTables {
                 z as f32 + corner[2] as f32,
             ];
             if corner[1] == 1 {
-                pos[1] = y as f32 + height;
+                pos[1] = y as f32 + heights[corner[0] as usize][corner[2] as usize];
             }
 
             // AO + smooth light samples on the neighbor plane.

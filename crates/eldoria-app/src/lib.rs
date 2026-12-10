@@ -9,6 +9,7 @@ pub mod camera;
 pub mod chunk_manager;
 pub mod config;
 pub mod daynight;
+pub mod fluid;
 pub mod input;
 pub mod interaction;
 pub mod player;

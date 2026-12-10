@@ -138,6 +138,36 @@ fast-path. Semantics follow Minecraft:
   struct.
 - Frustum culling (Gribb–Hartmann planes, positive-vertex AABB test) before
   draw submission.
+- **Shadow depth is zero-to-one**: `Mat4::orthographic_rh` already matches
+  wgpu's clip convention, so the WGSL compares `sc.z / sc.w` directly. A
+  GL-style `*0.5 + 0.5` remap once halved the reference and shadowed the
+  whole cascade — a unit test pins the convention. PCF is 9-tap with a
+  per-pixel rotated kernel and branch-free (comparison sampling must stay
+  in uniform control flow); the cascade follows the camera with texel
+  snapping and fades with distance.
+- **Directional sun**: terrain/water lighting is a warm key (sun · N,
+  shadow-modulated) over a cool sky fill — the contrast that reads as
+  "shader pack" instead of flat ambient. Water reflects an analytic sky
+  (the same gradient + sun glow the sky shader draws) with Schlick
+  fresnel and a tight sun glitter.
+
+### Fluids (`eldoria-app::fluid` + core water levels)
+
+- `BlockId::WATER` is the infinite source (level 8); `WATER_FLOW_1..=8`
+  are decaying flows (8 = a falling column). All are replaceable,
+  non-collidable liquids sharing the water tile; only the source is an
+  item (creative palette).
+- The sim runs at 5 Hz on an edit-driven schedule queue: edits schedule a
+  cell and its six neighbors, every actual change reschedules its own
+  neighborhood, so update waves ripple outward and quiesce (a cell only
+  reschedules when its value changes — no timers, no loops). Flow cells
+  recompute their level from the strongest horizontal inflow; water pours
+  down before spreading sideways at `level - 1` (7-block spread, like
+  Minecraft). Worldgen never schedules, so generated oceans stay static.
+- The mesher renders sloped surfaces: each liquid corner averages the
+  surface heights of the water cells sharing that lattice corner
+  (sections compute identical values from their overlapping bundles, so
+  shared corners match and the surface is watertight).
 
 ### Streaming (`eldoria-app::chunk_manager`)
 

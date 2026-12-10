@@ -67,54 +67,75 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
-/// 4-tap percentage-closer filtered sun shadow with distance fade.
+/// 9-tap percentage-closer filtered sun shadow with a per-pixel rotated
+/// kernel (soft penumbra) and a distance fade where the cascade ends.
+///
+/// Everything is computed unconditionally — `textureSampleCompare` must stay
+/// in uniform control flow — so edge/distance/strength conditions fold into
+/// masks instead of early returns.
 fn sun_shadow(world_pos: vec3<f32>) -> f32 {
     let strength = globals.shadow_params.y;
-    if (strength <= 0.001) {
-        return 1.0;
-    }
-    let dist = distance(globals.cam_pos.xyz, world_pos);
     let fade_start = globals.shadow_params.z;
-    if (dist > fade_start + 28.0) {
-        return 1.0;
-    }
-    let fade = smoothstep(fade_start, fade_start + 28.0, dist);
+    let dist = distance(globals.cam_pos.xyz, world_pos);
+    let fade = smoothstep(fade_start, fade_start + 32.0, dist);
 
     let sc = globals.shadow_view_proj * vec4<f32>(world_pos, 1.0);
     let ndc = vec2<f32>(sc.x / sc.w, sc.y / sc.w);
-    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
-        return 1.0;
-    }
     let uv = ndc * 0.5 + vec2<f32>(0.5);
-    let depth_ref = sc.z / sc.w * 0.5 + 0.5 - 0.0012; // constant depth bias
+    // glam's orthographic_rh already maps depth into [0,1] (wgpu's
+    // convention). Do NOT remap with GL's *0.5+0.5 here — that halved the
+    // reference and read as "the shadow follows the player".
+    let depth_ref = sc.z / sc.w - 0.0009;
 
     let texel = globals.shadow_params.x;
-    var s = 0.0;
-    // Rotated quad taps for a cheap soft edge.
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>(-0.5, -0.5) * texel, depth_ref);
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>( 0.5, -0.5) * texel, depth_ref);
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>(-0.5,  0.5) * texel, depth_ref);
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>( 0.5,  0.5) * texel, depth_ref);
-    let lit = s * 0.25;
-
-    // Shadowed areas keep a fraction of sky light (ambient fill), and the
-    // effect fades with distance where the cascade ends.
-    let shadowed = mix(0.32, 1.0, lit);
-    return mix(shadowed, 1.0, fade);
+    // Per-pixel kernel rotation turns the 3x3 grid's banding into a soft,
+    // noise-free penumbra.
+    let rot = hash12(world_pos.xz + vec2<f32>(world_pos.y * 17.0, world_pos.y * 31.0)) * 6.28318;
+    let c = cos(rot);
+    let s = sin(rot);
+    var acc = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let o = vec2<f32>(f32(i), f32(j)) * texel;
+            let rotated = vec2<f32>(o.x * c - o.y * s, o.x * s + o.y * c);
+            acc += textureSampleCompare(shadow_map, shadow_cmp, uv + rotated, depth_ref);
+        }
+    }
+    let lit = acc / 9.0;
+    // Outside the cascade (and past the fade) reads as fully lit.
+    let inside = 1.0 - step(1.0, max(abs(ndc.x), abs(ndc.y)));
+    let lit_masked = max(lit * inside, 1.0 - inside);
+    // Shadow depth follows the sun's elevation: crisp at noon, shallow at
+    // dawn/dusk, none at night.
+    let floor = 1.0 - strength * 0.66;
+    let shadowed = mix(floor, 1.0, lit_masked);
+    let sun_up = step(0.001, strength);
+    return mix(shadowed, 1.0, fade) * sun_up + (1.0 - sun_up);
 }
 
 fn apply_lighting(albedo: vec3<f32>, in: VsOut) -> vec3<f32> {
     let day = globals.sun_color.w;
     // Gamma-ish falloff: caves get properly darker instead of linear gray.
-    let sky_l = pow(in.sky_block.x, 1.45) * day;
+    let sky_l = pow(in.sky_block.x, 1.45);
     let block_l = in.sky_block.y;
     let shadow = sun_shadow(in.world_pos);
-    // Torch light is warm; sky light is neutral and sun-shadow modulated.
+
+    // Warm key / cool fill: the sun tints faces it strikes while the rest
+    // drops into a cool sky ambient — the directional contrast that makes
+    // pack shaders read as "real" light instead of flat ambient.
+    let n = normalize(in.normal);
+    let ndl = max(dot(n, globals.sun_dir.xyz), 0.0);
+    let direct = ndl * shadow * day;
+    let sun_col = globals.sun_color.rgb * 1.30;
+    let sky_fill = vec3<f32>(0.58, 0.70, 0.94) * (0.30 + 0.18 * ndl);
     let torch_tint = vec3<f32>(1.0, 0.82, 0.58);
-    let sky_term = sky_l * shadow;
     // A whisper of night ambient so the world never goes pitch black.
     let ambient = vec3<f32>(0.012, 0.016, 0.028);
-    let light = min(vec3<f32>(1.35), vec3<f32>(sky_term) + block_l * block_l * torch_tint + ambient);
+    var light = sun_col * direct * sky_l
+        + sky_fill * sky_l * day
+        + vec3<f32>(block_l * block_l) * torch_tint
+        + ambient;
+    light = min(light, vec3<f32>(1.45));
     return albedo * light * in.shade;
 }
 

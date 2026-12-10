@@ -1,7 +1,7 @@
 //! The player: movement, physics and look orientation.
 
 use eldoria_core::aabb::{sweep_voxels, Aabb};
-use eldoria_core::{BlockId, BlockPos};
+use eldoria_core::BlockPos;
 use eldoria_world::World;
 use glam::Vec3;
 
@@ -22,8 +22,6 @@ pub const GRAVITY: f32 = 32.0;
 pub const TERMINAL_VELOCITY: f32 = 78.4;
 /// Body fraction submerged before swimming physics engage.
 pub const SWIM_MIN_SUBMERSION: f32 = 0.55;
-/// Visual height of a water surface within its cell (matches the mesher).
-const WATER_CELL_SURFACE: f32 = 14.0 / 16.0;
 /// Where feet below this means falling out of the world.
 pub const RESPAWN_Y: f32 = -32.0;
 
@@ -192,7 +190,7 @@ impl Player {
         let want = self.vel * dt;
         let outcome = sweep_voxels(
             |p: BlockPos| world.collidable(p),
-            |p: BlockPos| world.block(p) == eldoria_core::BlockId::WATER,
+            |p: BlockPos| eldoria_core::is_water(world.block(p)),
             &body,
             want,
         );
@@ -240,7 +238,8 @@ impl Player {
 
 /// Highest water surface across the body's columns (NEG_INFINITY when dry).
 /// The topmost water cell of a column exposes its visual surface height
-/// (14/16 up the cell); cells below add nothing new.
+/// (14/16 for sources and falling columns, lower for trickles); cells below
+/// add nothing new.
 fn water_surface(world: &World, body: &Aabb) -> f32 {
     let mut top = f32::NEG_INFINITY;
     let y0 = body.min.y.floor() as i32;
@@ -250,8 +249,10 @@ fn water_surface(world: &World, body: &Aabb) -> f32 {
         let bz = z.floor() as i32;
         // Top-down: the first water cell is the surface cell.
         for y in (y0..=y1).rev() {
-            if world.block(BlockPos::new(bx, y, bz)) == BlockId::WATER {
-                return y as f32 + WATER_CELL_SURFACE;
+            if let Some(level) =
+                eldoria_core::water_level(world.block(BlockPos::new(bx, y, bz)))
+            {
+                return y as f32 + eldoria_core::water_surface(level);
             }
         }
         f32::NEG_INFINITY

@@ -27,10 +27,13 @@ impl ItemId {
     pub const STONE_SHOVEL: ItemId = ItemId(8);
 
     /// Item id that places `block`. Returns `None` for non-placeable blocks
-    /// (air, water).
+    /// (air and flowing water; the `WATER` source is placeable in creative).
     pub fn from_block(block: BlockId) -> Option<ItemId> {
         match block {
-            BlockId::AIR | BlockId::WATER => None,
+            BlockId::AIR => None,
+            other if crate::blocks::water_level(other).is_some() && other != BlockId::WATER => {
+                None
+            }
             other => Some(ItemId(BLOCK_ITEM_FLAG | other.0)),
         }
     }
@@ -361,7 +364,10 @@ mod tests {
             Some(BlockId::STONE)
         );
         assert_eq!(ItemId::from_block(BlockId::AIR), None);
-        assert_eq!(ItemId::from_block(BlockId::WATER), None);
+        assert_eq!(ItemId::from_block(BlockId::WATER_FLOW_3), None);
+        assert_eq!(ItemId::from_block(BlockId::WATER_FLOW_8), None);
+        // The water source is placeable (creative palette).
+        assert!(ItemId::from_block(BlockId::WATER).is_some());
         assert_eq!(ItemId::STICK.to_block(), None);
     }
 

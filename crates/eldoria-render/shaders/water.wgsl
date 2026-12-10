@@ -29,9 +29,11 @@ struct VsOut {
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var world = in.pos + section_origin.xyz;
-    // Wave only surface vertices (the mesher places them at 14/16 height).
+    // Wave only surface vertices: flowing streams expose fractional
+    // heights between a trickle and a full source; column sides are
+    // integer-aligned and stay rigid.
     let frac = world.y - floor(world.y);
-    if (frac > 0.5) {
+    if (frac > 0.06 && frac < 0.95) {
         let t = globals.fog_params.y;
         let swell = sin(t * 1.7 + world.x * 0.9 + world.z * 0.7);
         let chop = sin(t * 2.6 + world.x * 1.9 - world.z * 1.3) * 0.35;
@@ -57,32 +59,38 @@ fn water_normal(world_pos: vec3<f32>, t: f32) -> vec3<f32> {
     return normalize(vec3<f32>(-dx, 1.0, -dz));
 }
 
-/// PCF sun shadow (mirrors terrain.wgsl; water only needs the lit factor).
-fn sun_shadow_lerp(world_pos: vec3<f32>) -> f32 {
+/// 9-tap PCF sun shadow, identical math to terrain.wgsl — see the notes
+/// there for the branch-free structure and the zero-to-one depth convention.
+fn sun_shadow(world_pos: vec3<f32>) -> f32 {
     let strength = globals.shadow_params.y;
-    if (strength <= 0.001) {
-        return 1.0;
-    }
-    let dist = distance(globals.cam_pos.xyz, world_pos);
     let fade_start = globals.shadow_params.z;
-    if (dist > fade_start + 28.0) {
-        return 1.0;
-    }
-    let fade = smoothstep(fade_start, fade_start + 28.0, dist);
+    let dist = distance(globals.cam_pos.xyz, world_pos);
+    let fade = smoothstep(fade_start, fade_start + 32.0, dist);
+
     let sc = globals.shadow_view_proj * vec4<f32>(world_pos, 1.0);
     let ndc = vec2<f32>(sc.x / sc.w, sc.y / sc.w);
-    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
-        return 1.0;
-    }
     let uv = ndc * 0.5 + vec2<f32>(0.5);
-    let depth_ref = sc.z / sc.w * 0.5 + 0.5 - 0.0015;
+    let depth_ref = sc.z / sc.w - 0.0009;
+
     let texel = globals.shadow_params.x;
-    var s = 0.0;
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>(-0.5, -0.5) * texel, depth_ref);
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>( 0.5, -0.5) * texel, depth_ref);
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>(-0.5,  0.5) * texel, depth_ref);
-    s += textureSampleCompare(shadow_map, shadow_cmp, uv + vec2<f32>( 0.5,  0.5) * texel, depth_ref);
-    return mix(0.32, 1.0, s * 0.25) * (1.0 - fade) + fade;
+    let rot = hash12(world_pos.xz + vec2<f32>(world_pos.y * 17.0, world_pos.y * 31.0)) * 6.28318;
+    let c = cos(rot);
+    let s = sin(rot);
+    var acc = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let o = vec2<f32>(f32(i), f32(j)) * texel;
+            let rotated = vec2<f32>(o.x * c - o.y * s, o.x * s + o.y * c);
+            acc += textureSampleCompare(shadow_map, shadow_cmp, uv + rotated, depth_ref);
+        }
+    }
+    let lit = acc / 9.0;
+    let inside = 1.0 - step(1.0, max(abs(ndc.x), abs(ndc.y)));
+    let lit_masked = max(lit * inside, 1.0 - inside);
+    let floor = 1.0 - strength * 0.66;
+    let shadowed = mix(floor, 1.0, lit_masked);
+    let sun_up = step(0.001, strength);
+    return mix(shadowed, 1.0, fade) * sun_up + (1.0 - sun_up);
 }
 
 @fragment
@@ -91,35 +99,43 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let day = globals.sun_color.w;
     let n = water_normal(in.world_pos, t);
     let v = normalize(globals.cam_pos.xyz - in.world_pos);
+    let shadow = sun_shadow(in.world_pos);
 
-    // Refraction-ish: the water texture swims with the ripples.
-    let drift = vec2<f32>(n.x, n.z) * 0.055;
+    // The tile texture swims with the ripples (a refraction hint).
+    let drift = vec2<f32>(n.x, n.z) * 0.05;
     let albedo = textureSample(tiles, tiles_sampler, in.uv + drift, in.layer).rgb;
 
-    let sky_l = pow(in.sky_block.x, 1.45) * day * sun_shadow_lerp(in.world_pos);
+    let sky_l = pow(in.sky_block.x, 1.45);
     let block_l = in.sky_block.y;
-    let torch_tint = vec3<f32>(1.0, 0.85, 0.62);
-    let light = min(vec3<f32>(1.3), vec3<f32>(sky_l) + block_l * block_l * torch_tint);
+    let ndl = max(dot(n, globals.sun_dir.xyz), 0.0);
+    var light = globals.sun_color.rgb * 1.25 * ndl * shadow * day * sky_l
+        + vec3<f32>(0.50, 0.66, 0.92) * sky_l * day * 0.35
+        + vec3<f32>(block_l * block_l) * vec3<f32>(1.0, 0.82, 0.58);
+    light = min(light, vec3<f32>(1.4));
     var body = albedo * light * in.shade;
 
-    // Fresnel blend toward the sky color at grazing angles.
-    let f = 0.035 + 0.96 * pow(1.0 - max(dot(v, n), 0.0), 4.0);
-    let sky_reflect = mix(globals.sky_horizon.rgb, globals.sky_zenith.rgb, 0.55) * day;
-    body = mix(body, sky_reflect * in.shade, clamp(f * 0.9, 0.0, 0.85));
+    // Analytic sky reflection: evaluate the same gradient + sun glow the
+    // sky shader draws along the reflected ray, so the sun visibly glints
+    // on the surface and the water matches the sky's mood.
+    let r = reflect(-v, n);
+    let r_up = clamp(r.y, 0.0, 1.0);
+    var refl = mix(globals.sky_horizon.rgb, globals.sky_zenith.rgb, pow(r_up, 0.55));
+    let d_r = max(dot(r, globals.sun_dir.xyz), 0.0);
+    refl = refl + globals.sun_color.rgb * (smoothstep(0.9955, 0.99985, d_r) * 3.0 + pow(d_r, 260.0) * 0.6) * day;
 
-    // Shadowed sun specular: a tight glitter that follows the swell.
-    let l = normalize(globals.sun_dir.xyz);
-    let h = normalize(v + l);
-    let spec = pow(max(dot(n, h), 0.0), 180.0);
-    let sparkle = spec * sun_shadow_lerp(in.world_pos) * globals.sun_color.rgb * day * 2.6;
+    // Schlick fresnel: opaque straight down, mirror-like at grazing angles.
+    let f = 0.025 + 0.975 * pow(1.0 - max(dot(v, n), 0.0), 5.0);
+    body = mix(body, refl * (0.3 + 0.7 * in.shade), clamp(f, 0.0, 0.92));
 
-    var color = body + sparkle;
+    // A tight sun glitter riding the ripple normals.
+    let h = normalize(v + globals.sun_dir.xyz);
+    let spec = pow(max(dot(n, h), 0.0), 220.0);
+    body = body + globals.sun_color.rgb * spec * shadow * day * 3.0;
 
     let dist = distance(in.world_pos, globals.cam_pos.xyz);
     let ff = smoothstep(globals.fog_color.w, globals.fog_params.x, dist);
-    color = mix(color, globals.fog_color.rgb, ff);
+    body = mix(body, globals.fog_color.rgb, ff);
 
-    // Opaque straight down, glassy at grazing angles.
-    let alpha = clamp(0.62 + f * 0.3, 0.0, 0.92);
-    return vec4<f32>(color, alpha);
+    let alpha = clamp(0.58 + f * 0.34, 0.0, 0.9);
+    return vec4<f32>(body, alpha);
 }

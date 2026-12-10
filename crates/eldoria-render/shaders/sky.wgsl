@@ -43,13 +43,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         sky = mix(sky, globals.sky_horizon.rgb * 0.45, clamp(-dir.y * 3.0, 0.0, 1.0));
     }
 
-    // Sun disc + layered glow that reads as atmospheric scattering.
+    // Sun disc + layered glow that reads as atmospheric scattering. The
+    // disc is deliberately larger than physical — a Minecraft-shader sun.
     let d = max(dot(dir, globals.sun_dir.xyz), 0.0);
-    let disc = smoothstep(0.9994, 0.99985, d);
-    let glow = pow(d, 24.0) * 0.10 + pow(d, 120.0) * 0.22 + pow(d, 600.0) * 0.5;
+    let disc = smoothstep(0.9988, 0.99975, d);
+    let glow = pow(d, 24.0) * 0.12 + pow(d, 120.0) * 0.28 + pow(d, 600.0) * 0.6;
     // Warm terminator glow around the sun near dawn/dusk.
     let dusk_boost = 1.0 - smoothstep(0.0, 0.5, globals.shadow_params.w);
-    sky += globals.sun_color.rgb * (disc * 2.6 + glow * (1.0 + dusk_boost * 0.8)) * day;
+    sky += globals.sun_color.rgb * (disc * 3.2 + glow * (1.0 + dusk_boost * 0.8)) * day;
+
+    // Moon: a small cool disc opposite the sun, visible through the night.
+    let m = dot(dir, -globals.sun_dir.xyz);
+    if (m > 0.0) {
+        let moon = smoothstep(0.99955, 0.99985, m);
+        let moon_glow = pow(m, 400.0) * 0.14;
+        sky += vec3<f32>(0.86, 0.9, 1.0) * (moon * 1.5 + moon_glow) * (1.0 - day);
+    }
 
     // Stars: stable grid hash, faded by sky brightness and clouds.
     if (star_visibility > 0.0 && dir.y > 0.0) {
@@ -72,19 +81,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         var c = fbm2((p + wind) * 0.0038);
         c = c * 0.75 + fbm2((p + wind * 2.3) * 0.011) * 0.25;
 
-        let threshold = mix(0.72, 0.32, cloud_cover);
+        let threshold = mix(0.66, 0.26, cloud_cover);
         let density = smoothstep(threshold, threshold + 0.28, c);
         // Horizon fade and a soft bottom.
         let horizon_fade = smoothstep(0.015, 0.16, dir.y);
 
-        // Shading: bright tops toward the sun, shaded undersides.
-        let sun_amt = max(dot(dir, globals.sun_dir.xyz), 0.0) * 0.5 + 0.5;
-        var cloud_col = mix(vec3<f32>(0.62, 0.66, 0.74), vec3<f32>(1.02, 1.0, 0.97), sun_amt);
+        // Shading: bright tops toward the sun, shaded undersides, and a
+        // silver lining where the sun grazes the cloud edges.
+        let d_sun = max(dot(dir, globals.sun_dir.xyz), 0.0);
+        let sun_amt = d_sun * 0.5 + 0.5;
+        var cloud_col = mix(vec3<f32>(0.66, 0.7, 0.78), vec3<f32>(1.1, 1.06, 1.0), sun_amt);
         cloud_col = cloud_col * (0.25 + 0.75 * day);
         // Dawn/dusk tinting.
         cloud_col = mix(cloud_col, cloud_col * vec3<f32>(1.15, 0.78, 0.6), dusk_boost * 0.55);
+        // Silver lining on sun-facing edges.
+        let edge = density * (1.0 - density) * 4.0;
+        cloud_col += globals.sun_color.rgb * edge * pow(d_sun, 6.0) * day * 0.6;
 
-        let a = density * horizon_fade * 0.85;
+        let a = density * horizon_fade * 0.9;
         sky = mix(sky, cloud_col, a);
     }
 

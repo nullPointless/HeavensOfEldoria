@@ -37,6 +37,49 @@ impl BlockId {
     pub const AZURE_BLUET: BlockId = BlockId(19);
     pub const CORNFLOWER: BlockId = BlockId(20);
     pub const OXEYE_DAISY: BlockId = BlockId(21);
+    // Flowing water: level 1 (trickle) .. level 8 (falling column).
+    // `WATER` (id 7) is the infinite source; these decay without support.
+    // Keep the ids contiguous — `water_level` relies on the range.
+    pub const WATER_FLOW_1: BlockId = BlockId(22);
+    pub const WATER_FLOW_2: BlockId = BlockId(23);
+    pub const WATER_FLOW_3: BlockId = BlockId(24);
+    pub const WATER_FLOW_4: BlockId = BlockId(25);
+    pub const WATER_FLOW_5: BlockId = BlockId(26);
+    pub const WATER_FLOW_6: BlockId = BlockId(27);
+    pub const WATER_FLOW_7: BlockId = BlockId(28);
+    pub const WATER_FLOW_8: BlockId = BlockId(29);
+}
+
+/// The flow level of a water block: `WATER` (the source) is level 8,
+/// `WATER_FLOW_1..=8` carry their own level. `None` for dry blocks.
+pub fn water_level(id: BlockId) -> Option<u8> {
+    match id {
+        BlockId::WATER => Some(8),
+        BlockId(b) if (22..=29).contains(&b) => Some(b as u8 - 21),
+        _ => None,
+    }
+}
+
+/// Whether `id` is any water (source or flow).
+pub fn is_water(id: BlockId) -> bool {
+    water_level(id).is_some()
+}
+
+/// The flow block for `level` (1..=8). Level 8 is the falling column;
+/// the infinite source is always `WATER`.
+pub fn flow_block(level: u8) -> BlockId {
+    BlockId(21 + level.clamp(1, 8) as u16)
+}
+
+/// Visual surface height (0..1) of a water cell of `level` when no water
+/// sits above it. Sources and falling columns reach 14/16 like Minecraft;
+/// the level scales down to a shallow trickle.
+pub fn water_surface(level: u8) -> f32 {
+    if level >= 8 {
+        14.0 / 16.0
+    } else {
+        (0.125 + 0.75 * (level as f32 / 8.0)).max(0.125)
+    }
 }
 
 /// How a block is rendered by the mesher.
@@ -598,13 +641,42 @@ fn build_defs() -> Vec<BlockDef> {
             .wind(0.6)
             .tile(OxeyeDaisy),
     );
+    // Flowing water shares every property of the source; only the level
+    // (and the decay rules in the fluid sim) differs. They use the same
+    // tile, so the surface reads as one body of water.
+    // IMPORTANT: push order must match id order — `BlockRegistry::get`
+    // indexes by id, so these (ids 22..29) belong at the END of the list,
+    // after every previously assigned id.
+    const FLOW_NAMES: [&str; 8] = [
+        "water_flow_1",
+        "water_flow_2",
+        "water_flow_3",
+        "water_flow_4",
+        "water_flow_5",
+        "water_flow_6",
+        "water_flow_7",
+        "water_flow_8",
+    ];
+    for level in 1u8..=8 {
+        push(
+            BlockBuilder::new(flow_block(level), FLOW_NAMES[(level - 1) as usize])
+                .render(RenderType::Liquid)
+                .no_collide()
+                .transparent()
+                .cull_same()
+                .opacity(2)
+                .hardness(-1.0)
+                .replaceable()
+                .tile(Water),
+        );
+    }
     defs
 }
 
 /// Second pass: assign drop items once item ids are expressible.
 fn finalize_drops(defs: &mut [BlockDef]) {
     for d in defs.iter_mut() {
-        if d.id == BlockId::AIR || d.id == BlockId::WATER {
+        if d.id == BlockId::AIR || water_level(d.id).is_some() {
             continue; // air/water drop nothing and are already set
         }
         d.drop = default_drop(d.id);
@@ -630,13 +702,20 @@ mod tests {
     #[test]
     fn ids_are_contiguous_and_match_constants() {
         let r = blocks();
-        assert_eq!(r.len(), 22);
+        assert_eq!(r.len(), 30);
         for (i, def) in r.iter().enumerate() {
             assert_eq!(def.id.0 as usize, i, "registry order must match id");
         }
         assert_eq!(r.get(BlockId::AIR).name, "air");
         assert_eq!(r.get(BlockId::DANDELION).name, "dandelion");
         assert_eq!(r.get(BlockId::OXEYE_DAISY).name, "oxeye_daisy");
+        assert_eq!(r.get(BlockId::WATER_FLOW_1).name, "water_flow_1");
+        assert_eq!(r.get(BlockId::WATER_FLOW_8).name, "water_flow_8");
+        for level in 1u8..=8 {
+            assert_eq!(water_level(flow_block(level)), Some(level));
+        }
+        assert_eq!(water_level(BlockId::WATER), Some(8));
+        assert_eq!(water_level(BlockId::STONE), None);
     }
 
     #[test]

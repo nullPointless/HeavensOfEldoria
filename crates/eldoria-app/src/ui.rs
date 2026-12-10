@@ -400,10 +400,12 @@ fn creative_palette(
     icons: &HashMap<Tile, egui::TextureHandle>,
 ) {
     let slot = 38.0;
-    // All placeable blocks, then the pure items (tools, sticks, coal...).
+    // All placeable blocks (water included — placing a source makes it
+    // flow), then the pure items (tools, sticks, coal...). Flowing water
+    // never appears: `from_block` rejects it.
     let mut entries: Vec<ItemId> = Vec::new();
     for def in blocks().iter() {
-        if def.id == BlockId::AIR || def.id == BlockId::WATER {
+        if def.id == BlockId::AIR {
             continue;
         }
         if let Some(item) = ItemId::from_block(def.id) {
@@ -624,7 +626,7 @@ fn slot_click(slot: &mut Option<ItemStack>, cursor: &mut Option<ItemStack>, prim
 pub fn pause_menu(ctx: &egui::Context, app: &mut Eldoria) {
     ensure_icons(app);
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(egui::Color32::from_black_alpha(160)))
+        .frame(egui::Frame::none().fill(egui::Color32::from_black_alpha(96)))
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.22);
