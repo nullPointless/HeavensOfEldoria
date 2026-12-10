@@ -53,6 +53,15 @@ render ──── ↑ (mesh types only)
   └─────────────────────┘          └──────────────────────────┘   └─────────┘
 ```
 
+### World generation (`eldoria-worldgen`)
+
+- Terrain shape: domain-warped continents + erosion + hills + ridged
+  mountains, calibrated to the statistical range of the value-noise FBM.
+- Vegetation is **clumped**: a low-frequency density channel shapes meadows
+  from sparse tufts (~5 %) to thick patches (~57 %) with ferns in the lushest
+  spots and a five-flower bouquet; the biome trait receives a `DecorSample`
+  (pick / clump / variety hashes) instead of a single uniform sample.
+
 ### Lighting engine (`eldoria-world::lighting`)
 
 Two channels (sky, block), values 0..=15, stored per section with a uniform
@@ -82,22 +91,42 @@ fast-path. Semantics follow Minecraft:
 
 ### Renderer (`eldoria-render`)
 
-- One wgpu surface; per-frame: **sky** (fullscreen analytic gradient, sun
-  disc, stars; also clears depth) → **opaque** → **cutout** → **water**
-  (back-to-front per section) → **egui**.
+- Frame chain: **shadow pass** (2048² depth-only sun cascade, alpha
+  tested so leaves cast perforated shadows) → **sky** (fullscreen analytic
+  gradient, drifting fbm cloud sheet, sun disc + glow, stars; clears the HDR
+  target) → **opaque** → **cutout** → **water** (back-to-front per section)
+  → **post** (ACES tonemap, saturation, vignette, screen-space sun bloom,
+  underwater tint + refraction wobble) → **egui**.
+- The scene renders into an **HDR `rgba16float` target**; the post pass
+  resolves it to the sRGB swapchain. Grade parameters live in
+  `Globals::post_params`.
+- **Sun shadows**: one orthographic cascade (±110 m, texel-snapped in light
+  space against shimmer) around the camera, 4-tap PCF in the fragment
+  shaders, constant + slope-scaled bias, distance fade, strength rising
+  with the sun and vanishing at dusk. Shadowed areas keep 32 % sky light
+  as ambient fill.
 - Blocks use a **texture array** (one 16×16 layer per tile) — no atlas
   bleeding, trivially extensible. Tiles are generated procedurally at
-  startup (`textures.rs`) with a CPU mip chain.
+  startup (`textures.rs`) with clustered palette shading (low-frequency
+  value noise + dither, the classic pixel-art look) and a CPU mip chain.
 - Per-section world origin is a **push constant** (16 bytes) — no per-chunk
   uniform buffers. wgpu requires opting in twice: the `PUSH_CONSTANTS`
   device feature *and* a non-zero `Limits::max_push_constant_size`
   (default 0). All native backends (Metal, Vulkan, DX12, OpenGL) provide
   them; a unit test cross-checks the WGSL block size against the requested
   limit.
-- `ShaderSources` embeds WGSL at compile time and hot-reloads from
+- **Wind**: blocks carry a sway weight (`BlockDef::wind`); the mesher packs
+  it into the light word's top byte (bottom vertices of plants are rooted,
+  tops sway; leaves rustle as whole blocks). The vertex shaders displace
+  weighted vertices with a gusting wind field; the shadow pass applies the
+  identical displacement so shadows track the foliage.
+- WGSL modules are assembled from a shared prelude (`common.wgsl`: Globals,
+  light unpacking, wind, noise, tonemap) so the six shaders cannot drift;
+  `ShaderSources` embeds them at compile time and hot-reloads from
   `crates/eldoria-render/shaders/` (mtime polling; F5 forces a rebuild).
   The naga validator runs in unit tests, so shader errors are caught in CI
-  without a GPU.
+  without a GPU, and the uniform block size is asserted against the Rust
+  struct.
 - Frustum culling (Gribb–Hartmann planes, positive-vertex AABB test) before
   draw submission.
 
@@ -117,7 +146,21 @@ fast-path. Semantics follow Minecraft:
   at the display's pace.
 - Player physics is swept-AABB per axis against the voxel grid (no tunneling,
   wall-sliding for free), with Minecraft-flavored constants.
-- Interaction uses a DDA voxel raycast (Amanatides & Woo) with a 5-block reach.
+- **Water physics** (`swim.rs`): exponential-drag velocity model (frame-rate
+  stable, never overshoots) — gentle idle sink, jump swims up, sneak kicks
+  down, sprint swims faster, hard entries bleed fall speed in half a
+  second. Submersion is measured against the real water surface (14/16
+  cell height, sampled across the body columns), shallow water just slows
+  the stride, and swimming against a wall with jump held clambers out onto
+  the shore.
+- **View bobbing** (`bobbing.rs`): the walk phase advances with distance
+  travelled (footstep frequency follows actual speed), a smoothed
+  intensity eases in/out, and a damped spring absorbs landings — camera
+  dip proportional to impact velocity. Sprint adds an eased FOV kick.
+- Interaction uses a DDA voxel raycast (Amanatides & Woo) with a 5-block
+  reach. Placement rays pass *through* replaceable blocks (grass tufts,
+  water) so blocks replace the tuft instead of stacking on it; breaking
+  a support block pops unsupported plants (cascade, drops included).
 
 ## Performance notes
 
