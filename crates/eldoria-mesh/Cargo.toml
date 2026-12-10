@@ -1,0 +1,14 @@
+[package]
+name = "eldoria-mesh"
+description = "CPU chunk meshing: face culling, ambient occlusion, smooth lighting, cutout and liquid geometry."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+eldoria-core = { workspace = true }
+bytemuck = { workspace = true }
+log = { workspace = true }

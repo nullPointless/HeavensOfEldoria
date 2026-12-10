@@ -1,0 +1,32 @@
+[package]
+name = "eldoria-app"
+description = "Game client: windowing, fixed-timestep simulation, player controller, chunk streaming, UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "eldoria"
+path = "src/main.rs"
+
+[dependencies]
+eldoria-core = { workspace = true }
+eldoria-worldgen = { workspace = true }
+eldoria-world = { workspace = true }
+eldoria-mesh = { workspace = true }
+eldoria-render = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+egui-winit = { workspace = true }
+glam = { workspace = true }
+bytemuck = { workspace = true }
+rayon = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+anyhow = { workspace = true }
+pollster = { workspace = true }
